@@ -24,3 +24,5 @@ tests
 phpunit.xml
 Dockerfile*
 docker-compose*
+public/storage
+compose.yaml

@@ -8,18 +8,23 @@ Aplikasi manajemen stok, penawaran, surat jalan, faktur penjualan, pembayaran pi
 - **Alur Penjualan:** Surat Penawaran -> Surat Jalan -> Faktur -> Pencatatan Pembayaran.
 - **Faktur Cash & Piutang:** Faktur **Cash** tidak otomatis lunas saat diterbitkan; status awal tetap **Belum Lunas** (`belum_lunas`), masuk ke laporan piutang, dan pelunasannya dicatat manual melalui tombol **Catat Pembayaran / Bayar**.
 - **Penomoran Dokumen:** Reset otomatis per tahun kalender dengan `doc_year` + `UNIQUE(doc_year, number)` dan penguncian counter bebas deadlock.
-- **Akses Panel & Keamanan:** Panel `/admin` saat ini dibatasi **hanya untuk role Owner** (dengan dukungan opsional 2FA Authenticator App pada menu Profile), header keamanan HTTP aktif, serta perlindungan model terhadap penghapusan dokumen non-draft, ledger stok, penyesuaian stok, dan pembayaran.
+- **Akses Panel & Keamanan:** Panel `/admin` dibatasi **hanya untuk role Owner**, header keamanan HTTP aktif, serta perlindungan model terhadap penghapusan dokumen non-draft, ledger stok, penyesuaian stok, dan pembayaran.
 - **Backup & Restore:** Backup otomatis harian pukul **17:30** hanya format **SQL** (streaming), sedangkan backup **CSV (.zip)** dan **Excel (.xlsx, maks 200.000 baris)** tersedia manual. Restore file besar didukung via `php artisan backup:restore {file}`.
 - **Laporan & Ekspor:** Laporan Stok, Penjualan, Laba (Per Faktur & Per Item dengan alokasi diskon *largest-remainder*), Piutang, dan Pembelian. Ekspor Excel laporan dibatasi maksimal **50.000 baris**.
 
-## Dokumentasi & Runbook Operasional
+## Deployment Docker
 
-Panduan lengkap instalasi lokal Windows (Laragon/XAMPP), konfigurasi **Windows Task Scheduler**, prosedur backup, prosedur restore (`UI` & `artisan backup:restore`), cara update aplikasi, dan checklist go-live tersedia di:
+Contoh produksi memakai Docker Compose, MySQL eksternal, penyimpanan volume persisten, dan reverse proxy TLS pada host:
 
-- [WINDOWS_SETUP.md](WINDOWS_SETUP.md)
-- Contoh konfigurasi produksi: [.env.production.example](.env.production.example)
+1. Salin `.env.production.example` menjadi `.env.production`, lalu isi `APP_KEY`, URL/domain HTTPS, kredensial MySQL, mailer, dan `TRUSTED_PROXIES` dengan alamat IP/CIDR proxy yang benar. Jangan gunakan `*` untuk proxy tepercaya.
+2. Jalankan `docker compose build`.
+3. Jalankan migrasi sebagai langkah rilis tunggal sebelum aplikasi diperbarui: `docker compose run --rm app php artisan migrate --force`.
+4. Buat akun Owner pertama dengan `docker compose run --rm app php artisan make:filament-user`.
+5. Jalankan `docker compose up -d`. Service `scheduler` menjalankan `schedule:work`; jangan menjalankan `db:seed` di database produksi karena seeder berisi data contoh.
 
-Untuk deployment Docker, container menjalankan migrasi tetapi tidak menjalankan seeder. Buat akun Owner pertama secara eksplisit dengan `php artisan make:filament-user`; jangan jalankan `db:seed` pada database produksi karena seeder berisi data contoh. Backup terjadwal juga memerlukan scheduler terpisah yang menjalankan `php artisan schedule:run` setiap menit.
+Reverse proxy harus meneruskan `X-Forwarded-Proto` dan mengarah ke `127.0.0.1:3000`. Volume `app-storage` menyimpan upload, log, dan backup saat container diganti. Volume lokal bukan backup off-site: pasang tujuan eksternal terpisah melalui `BACKUP_EXTRA_PATH` pada kedua service (`app` dan `scheduler`), pantau status backup, dan uji prosedur restore. Sebelum memakai volume pada instalasi lama, salin file upload/backup yang perlu dipertahankan ke volume persisten.
+
+Untuk update, build image baru, jalankan migrasi satu kali dengan perintah di atas, lalu jalankan `docker compose up -d`. Jangan mengandalkan startup aplikasi untuk menjalankan migrasi pada setiap replika.
 
 ## Perintah Penting
 

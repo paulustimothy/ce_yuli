@@ -1,0 +1,23 @@
+services:
+  app:
+    build: .
+    image: ce-yuli:production
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - app-storage:/var/www/html/storage
+
+  scheduler:
+    image: ce-yuli:production
+    restart: unless-stopped
+    command: ["php", "artisan", "schedule:work"]
+    env_file:
+      - .env.production
+    volumes:
+      - app-storage:/var/www/html/storage
+
+volumes:
+  app-storage:
