@@ -19,6 +19,8 @@ Panduan lengkap instalasi lokal Windows (Laragon/XAMPP), konfigurasi **Windows T
 - [WINDOWS_SETUP.md](WINDOWS_SETUP.md)
 - Contoh konfigurasi produksi: [.env.production.example](.env.production.example)
 
+Untuk deployment Docker, container menjalankan migrasi tetapi tidak menjalankan seeder. Buat akun Owner pertama secara eksplisit dengan `php artisan make:filament-user`; jangan jalankan `db:seed` pada database produksi karena seeder berisi data contoh. Backup terjadwal juga memerlukan scheduler terpisah yang menjalankan `php artisan schedule:run` setiap menit.
+
 ## Perintah Penting
 
 ```bash

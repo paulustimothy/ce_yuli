@@ -8,6 +8,11 @@
 .vscode
 node_modules
 vendor
+database/*.sqlite*
+storage/app
+docs
+review.md
+review-tmp
 storage/*.key
 storage/logs/*
 storage/framework/cache/*

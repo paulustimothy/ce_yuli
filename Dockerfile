@@ -4,7 +4,7 @@ FROM node:22-alpine AS frontend
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install --ignore-scripts
+RUN npm ci --ignore-scripts
 
 COPY vite.config.js ./
 COPY resources ./resources
@@ -18,12 +18,14 @@ FROM composer:2 AS vendor
 WORKDIR /app
 
 COPY . .
+# The Composer image lacks these extensions; the runtime image installs both.
 RUN composer install \
     --no-dev \
     --no-interaction \
     --no-progress \
     --prefer-dist \
-    --ignore-platform-reqs \
+    --ignore-platform-req=ext-gd \
+    --ignore-platform-req=ext-intl \
     --optimize-autoloader
 
 # Production runtime
@@ -68,10 +70,10 @@ COPY --chown=www-data:www-data . .
 COPY --from=vendor --chown=www-data:www-data /app/vendor ./vendor
 COPY --from=frontend --chown=www-data:www-data /app/public/build ./public/build
 
-RUN touch database/database.sqlite 2>/dev/null || true \
+RUN mkdir -p storage/app/backups storage/app/private storage/app/public \
     && chown -R www-data:www-data storage bootstrap/cache database \
     && chmod -R ug+rwx storage bootstrap/cache database
 
 EXPOSE 3000
 
-CMD ["bash", "-c", "PORT=${PORT:-3000}; sed -i \"s/^Listen 80$/Listen ${PORT}/\" /etc/apache2/ports.conf && sed -i \"s/<VirtualHost \\*:80>/<VirtualHost *:${PORT}>/\" /etc/apache2/sites-available/000-default.conf && php artisan config:clear && php artisan migrate --seed --force && exec apache2-foreground"]
+CMD ["bash", "-c", "PORT=${PORT:-3000}; sed -i \"s/^Listen 80$/Listen ${PORT}/\" /etc/apache2/ports.conf && sed -i \"s/<VirtualHost \\*:80>/<VirtualHost *:${PORT}>/\" /etc/apache2/sites-available/000-default.conf && php artisan config:clear && php artisan migrate --force && exec apache2-foreground"]
