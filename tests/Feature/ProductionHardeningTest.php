@@ -22,6 +22,14 @@ class ProductionHardeningTest extends TestCase
         $this->assertFalse($response->headers->has('Content-Security-Policy'));
     }
 
+    public function test_forwarded_https_is_used_for_panel_asset_urls(): void
+    {
+        $response = $this->withHeader('X-Forwarded-Proto', 'https')->get('/admin/login');
+
+        $response->assertStatus(200);
+        $response->assertSee('https://localhost', false);
+    }
+
     public function test_owner_profile_and_optional_two_factor_authentication_work(): void
     {
         Setting::current();
@@ -52,4 +60,3 @@ class ProductionHardeningTest extends TestCase
         $this->assertTrue($provider->verifyCode($code, $secret));
     }
 }
-
