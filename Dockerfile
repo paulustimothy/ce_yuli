@@ -72,6 +72,6 @@ RUN touch database/database.sqlite 2>/dev/null || true \
     && chown -R www-data:www-data storage bootstrap/cache database \
     && chmod -R ug+rwx storage bootstrap/cache database
 
-EXPOSE 80
+EXPOSE 3000
 
 CMD ["apache2-foreground"]
