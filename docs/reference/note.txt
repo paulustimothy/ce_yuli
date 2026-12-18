@@ -1,0 +1,9 @@
+kalau data dibackup apakah data bisa diimport?
+surat kalau sudah diconvert jangan bisa diconvert lagi nanti double
+kalau simpan harus balik ke page sebelumnya
+kalau cash bisa hutang, cash ditambahkan button catat pembayaran
+handle data yang banyak, sparepart yang beribu ribu
+customer yg blum terdaftar 
+produk tambah foto
+kartu stok nama cusmt bukan no faktur
+no faktur di reset tiap tahun

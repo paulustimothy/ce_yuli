@@ -1,0 +1,175 @@
+<?php
+
+namespace App\Filament\Resources;
+
+use App\Filament\Resources\StockInResource\Pages;
+use App\Helpers\FormatHelper;
+use App\Models\Item;
+use App\Models\StockIn;
+use App\Services\DocumentTransitionService;
+use BackedEnum;
+use Filament\Actions\Action;
+use Filament\Actions\ActionGroup;
+use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
+use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\Repeater;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
+use Filament\Notifications\Notification;
+use Filament\Resources\Resource;
+use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Set;
+use Filament\Schemas\Schema;
+use Filament\Tables;
+use Filament\Tables\Table;
+use UnitEnum;
+
+class StockInResource extends Resource
+{
+    protected static ?string $model = StockIn::class;
+
+    protected static string|BackedEnum|null $navigationIcon = 'heroicon-o-arrow-down-tray';
+
+    protected static string|UnitEnum|null $navigationGroup = 'Stok';
+
+    protected static ?string $modelLabel = 'Stok Masuk';
+
+    protected static ?string $pluralModelLabel = 'Stok Masuk';
+
+    protected static ?int $navigationSort = 1;
+
+    public static function form(Schema $form): Schema
+    {
+        return $form->schema([
+            Section::make('Header Stok Masuk')
+                ->columns(2)
+                ->schema([
+                    TextInput::make('number')
+                        ->label('Nomor Dokumen')
+                        ->disabled()
+                        ->placeholder('Otomatis saat Terbit'),
+                    DatePicker::make('date')
+                        ->label('Tanggal')
+                        ->default(today())
+                        ->required(),
+                    Select::make('supplier_id')
+                        ->label('Supplier')
+                        ->relationship('supplier', 'name')
+                        ->searchable()
+                        ->preload()
+                        ->required(),
+                    TextInput::make('supplier_invoice_no')
+                        ->label('No. Nota Supplier (Opsional)')
+                        ->maxLength(100),
+                    Textarea::make('notes')
+                        ->label('Catatan')
+                        ->rows(2)
+                        ->columnSpanFull(),
+                ]),
+            Section::make('Daftar Barang Masuk')
+                ->schema([
+                    Repeater::make('items')
+                        ->relationship()
+                        ->label('')
+                        ->columns(3)
+                        ->minItems(1)
+                        ->schema([
+                            Item::selectField(false)
+                                ->reactive()
+                                ->afterStateUpdated(function ($state, Set $set): void {
+                                    if ($state && ($item = Item::find($state))) {
+                                        $set('cost_price', $item->cost_price);
+                                    }
+                                }),
+                            TextInput::make('quantity')
+                                ->label('Jumlah')
+                                ->numeric()
+                                ->step('0.001')
+                                ->minValue(0.001)
+                                ->required(),
+                            TextInput::make('cost_price')
+                                ->label('Harga Modal Satuan (Rp)')
+                                ->numeric()
+                                ->minValue(0)
+                                ->required(),
+                        ]),
+                ]),
+        ]);
+    }
+
+    public static function table(Table $table): Table
+    {
+        return $table
+            ->columns([
+                Tables\Columns\TextColumn::make('number')
+                    ->label('Nomor')
+                    ->placeholder('(Draft)')
+                    ->searchable()
+                    ->sortable(),
+                Tables\Columns\TextColumn::make('date')
+                    ->label('Tanggal')
+                    ->formatStateUsing(fn ($state) => FormatHelper::dateIndonesian($state))
+                    ->sortable(),
+                Tables\Columns\TextColumn::make('supplier.name')->label('Supplier')->searchable(),
+                Tables\Columns\TextColumn::make('supplier_invoice_no')->label('No. Nota'),
+                Tables\Columns\TextColumn::make('status')
+                    ->label('Status')
+                    ->badge()
+                    ->formatStateUsing(fn (string $state) => $state === 'void' ? 'Dibatalkan' : ucfirst($state))
+                    ->color(fn (string $state) => match ($state) {
+                        'terbit' => 'success',
+                        'void' => 'danger',
+                        default => 'gray',
+                    }),
+            ])
+            ->defaultSort('id', 'desc')
+            ->recordActions([
+                ActionGroup::make([
+                    ViewAction::make(),
+                    EditAction::make(),
+                    Action::make('issue')
+                        ->label('Terbitkan')
+                        ->icon('heroicon-o-check-circle')
+                        ->color('success')
+                        ->requiresConfirmation()
+                        ->visible(fn (StockIn $record) => $record->status === 'draft')
+                        ->action(function (StockIn $record): void {
+                            try {
+                                app(DocumentTransitionService::class)->issueStockIn($record);
+                                Notification::make()->title('Stok Masuk berhasil diterbitkan')->success()->send();
+                            } catch (\Throwable $e) {
+                                Notification::make()->title($e->getMessage())->danger()->send();
+                            }
+                        }),
+                    Action::make('void')
+                        ->label('Batalkan')
+                        ->icon('heroicon-o-x-circle')
+                        ->color('danger')
+                        ->visible(fn (StockIn $record) => $record->status === 'terbit')
+                        ->form([
+                            Textarea::make('reason')->label('Alasan Pembatalan')->required()->rows(3),
+                        ])
+                        ->action(function (StockIn $record, array $data): void {
+                            try {
+                                app(DocumentTransitionService::class)->voidStockIn($record, $data['reason']);
+                                Notification::make()->title('Stok Masuk berhasil dibatalkan')->success()->send();
+                            } catch (\Throwable $e) {
+                                Notification::make()->title($e->getMessage())->danger()->send();
+                            }
+                        }),
+                ])->tooltip('Aksi'),
+            ]);
+    }
+
+    public static function getPages(): array
+    {
+        return [
+            'index' => Pages\ListStockIns::route('/'),
+            'create' => Pages\CreateStockIn::route('/create'),
+            'view' => Pages\ViewStockIn::route('/{record}'),
+            'edit' => Pages\EditStockIn::route('/{record}/edit'),
+        ];
+    }
+}
