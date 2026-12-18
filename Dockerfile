@@ -72,7 +72,6 @@ RUN touch database/database.sqlite 2>/dev/null || true \
     && chown -R www-data:www-data storage bootstrap/cache database \
     && chmod -R ug+rwx storage bootstrap/cache database
 
-# Configure Apache to use the port provided by EthioDeploy
 EXPOSE 3000
 
-CMD ["bash", "-c", "PORT=${PORT:-3000}; sed -i \"s/^Listen 80$/Listen ${PORT}/\" /etc/apache2/ports.conf && sed -i \"s/<VirtualHost \\*:80>/<VirtualHost *:${PORT}>/\" /etc/apache2/sites-available/000-default.conf && exec apache2-foreground"]
+CMD ["bash", "-c", "PORT=${PORT:-3000}; sed -i \"s/^Listen 80$/Listen ${PORT}/\" /etc/apache2/ports.conf && sed -i \"s/<VirtualHost \\*:80>/<VirtualHost *:${PORT}>/\" /etc/apache2/sites-available/000-default.conf && php artisan migrate --force && exec apache2-foreground"]
