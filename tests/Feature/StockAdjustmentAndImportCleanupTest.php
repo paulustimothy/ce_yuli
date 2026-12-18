@@ -63,10 +63,12 @@ class StockAdjustmentAndImportCleanupTest extends TestCase
         // 1. Run import deletes temporary file
         $tmp1 = tempnam(sys_get_temp_dir(), 'imp1_').'.xlsx';
         $importer->createTemplate($tmp1);
-        $upload1 = new UploadedFile($tmp1, 'stok1.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+        $upload1 = UploadedFile::fake()
+            ->createWithContent('stok1.xlsx', file_get_contents($tmp1))
+            ->mimeType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 
         $page = Livewire::test(ImportInitialStockPage::class)
-            ->set('data.file_path', $upload1)
+            ->set('data.file_path', [$upload1])
             ->set('data.duplicate_mode', 'skip')
             ->call('preview')
             ->assertSet('validCount', 1);
@@ -82,10 +84,12 @@ class StockAdjustmentAndImportCleanupTest extends TestCase
         // 2. Cancel import deletes temporary file
         $tmp2 = tempnam(sys_get_temp_dir(), 'imp2_').'.xlsx';
         $importer->createTemplate($tmp2);
-        $upload2 = new UploadedFile($tmp2, 'stok2.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+        $upload2 = UploadedFile::fake()
+            ->createWithContent('stok2.xlsx', file_get_contents($tmp2))
+            ->mimeType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 
         $page2 = Livewire::test(ImportInitialStockPage::class)
-            ->set('data.file_path', $upload2)
+            ->set('data.file_path', [$upload2])
             ->set('data.duplicate_mode', 'skip')
             ->call('preview');
 
@@ -99,4 +103,3 @@ class StockAdjustmentAndImportCleanupTest extends TestCase
         $this->assertFalse(Storage::disk('local')->exists($stored2));
     }
 }
-

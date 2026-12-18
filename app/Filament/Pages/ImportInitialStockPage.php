@@ -227,7 +227,7 @@ class ImportInitialStockPage extends Page implements HasTable
 
     public function cancelImport(): void
     {
-        $relativePath = (string) (($this->data['file_path'] ?? null) ?: ($this->uploadedTempPath ?? ''));
+        $relativePath = (string) ($this->uploadedTempPath ?: (is_string($this->data['file_path'] ?? null) ? $this->data['file_path'] : ''));
         $this->deleteTemporaryUpload($relativePath);
         $this->resetImportState();
 
