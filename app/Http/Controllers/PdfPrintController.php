@@ -2,12 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Customer;
 use App\Models\DeliveryNote;
 use App\Models\Invoice;
 use App\Models\InvoiceItem;
 use App\Models\Quotation;
 use App\Models\Setting;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Gate;
 
@@ -90,6 +93,51 @@ class PdfPrintController extends Controller
             'deliveryNote' => $deliveryNote,
             'setting' => $setting,
         ], 'Surat-Jalan-'.($deliveryNote->number ?: 'Draft-'.$deliveryNote->id).'.pdf', $setting->paper_size);
+    }
+
+    public function receipt(Request $request): Response
+    {
+        Gate::authorize('viewAny', Invoice::class);
+
+        $validated = $request->validate([
+            'customer_id' => ['required', 'integer', 'exists:customers,id'],
+            'receipt_date' => ['required', 'date'],
+            'number' => ['required', 'string', 'max:50'],
+            'invoice_ids' => ['required', 'string'],
+        ]);
+
+        $invoiceIds = collect(explode(',', $validated['invoice_ids']))
+            ->filter(fn (string $id): bool => ctype_digit($id) && (int) $id > 0)
+            ->map(fn (string $id): int => (int) $id)
+            ->unique()
+            ->values();
+
+        abort_if($invoiceIds->isEmpty(), 422, 'Tidak ada faktur yang dipilih.');
+
+        $customer = Customer::findOrFail($validated['customer_id']);
+        $invoices = Invoice::query()
+            ->where('customer_id', $customer->id)
+            ->whereIn('id', $invoiceIds)
+            ->where('status', 'terbit')
+            ->where('payment_status', '!=', 'lunas')
+            ->orderBy('date')
+            ->orderBy('number')
+            ->orderBy('id')
+            ->get(['id', 'number', 'date', 'total']);
+
+        abort_if($invoices->isEmpty(), 404, 'Tidak ada faktur belum lunas yang ditemukan.');
+
+        $setting = Setting::current();
+        $safeNumber = trim((string) preg_replace('/[^A-Za-z0-9\-_]+/', '-', $validated['number']), '-') ?: 'Tanda-Terima';
+
+        return $this->renderPdf('pdf.receipt', [
+            'customer' => $customer,
+            'invoices' => $invoices,
+            'totalAmount' => (int) $invoices->sum('total'),
+            'receiptDate' => Carbon::parse($validated['receipt_date']),
+            'number' => $validated['number'],
+            'setting' => $setting,
+        ], "Tanda-Terima-{$safeNumber}.pdf", $setting->paper_size);
     }
 
     private function renderPdf(string $view, array $data, string $filename, string $paperSize): Response

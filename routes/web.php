@@ -10,4 +10,5 @@ Route::middleware('auth')->prefix('admin/print')->name('print.')->group(function
     Route::get('/invoice/{invoice}', [PdfPrintController::class, 'invoice'])->name('invoice');
     Route::get('/quotation/{quotation}', [PdfPrintController::class, 'quotation'])->name('quotation');
     Route::get('/delivery-note/{deliveryNote}', [PdfPrintController::class, 'deliveryNote'])->name('delivery-note');
+    Route::get('/receipt', [PdfPrintController::class, 'receipt'])->name('receipt');
 });

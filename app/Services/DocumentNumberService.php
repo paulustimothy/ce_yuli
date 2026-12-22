@@ -18,6 +18,7 @@ class DocumentNumberService
             'delivery_note' => [$setting->delivery_note_prefix ?? 'SJ-', $setting->delivery_note_digits ?: 5, $setting->delivery_note_start_number ?: 1],
             'quotation' => [$setting->quotation_prefix ?? 'PN-', $setting->quotation_digits ?: 5, $setting->quotation_start_number ?: 1],
             'stock_in' => [$setting->stock_in_prefix ?? 'SM-', $setting->stock_in_digits ?: 5, $setting->stock_in_start_number ?: 1],
+            'receipt' => ['TT-', 5, 1],
             default => throw new \InvalidArgumentException("Jenis dokumen tidak dikenal: {$type}"),
         };
 
