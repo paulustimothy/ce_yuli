@@ -77,8 +77,13 @@ class BackupService
             }
 
             $extraCopied = false;
-            $extraDir = trim((string) ($setting->backup_extra_path ?: env('BACKUP_EXTRA_PATH', '')));
+            $extraDir = trim((string) ($setting->backup_extra_path ?: config('backup.extra_path', '')));
             if ($extraDir !== '') {
+                $extraError = self::validateExtraPath($extraDir);
+                if ($extraError !== null) {
+                    throw new \RuntimeException('Folder salinan tambahan tidak valid: '.$extraError);
+                }
+
                 File::ensureDirectoryExists($extraDir.DIRECTORY_SEPARATOR.$folderName);
                 File::copyDirectory($dir, $extraDir.DIRECTORY_SEPARATOR.$folderName);
                 $extraCopied = true;
@@ -146,7 +151,7 @@ class BackupService
             return $this->exportSqliteStreaming($connection, $dbConfig, $targetPath);
         }
 
-        $mysqldump = env('BACKUP_MYSQLDUMP_PATH', 'mysqldump');
+        $mysqldump = (string) config('backup.mysqldump_path', 'mysqldump');
         $args = [
             $mysqldump,
             '--single-transaction',
@@ -634,14 +639,62 @@ class BackupService
         return $pdo->quote($str);
     }
 
+    public static function validateExtraPath(string $path): ?string
+    {
+        $trimmed = trim($path);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (preg_match('#(^|[\\\\/])\.\.([\\\\/]|$)#', $trimmed) === 1) {
+            return 'Path tidak boleh mengandung "..".';
+        }
+
+        $normalizedTarget = self::normalizePath($trimmed);
+        $realTarget = realpath($trimmed);
+        $candidatesToBlock = array_filter([
+            public_path(),
+            base_path('public'),
+            isset($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT']) ? $_SERVER['DOCUMENT_ROOT'] : '',
+        ]);
+
+        foreach ($candidatesToBlock as $blocked) {
+            $normalizedBlocked = self::normalizePath($blocked);
+            if ($normalizedBlocked !== '' && self::isPathInside($normalizedTarget, $normalizedBlocked)) {
+                return 'Folder backup tidak boleh berada di dalam folder publik web server (public/document root).';
+            }
+
+            $realBlocked = realpath($blocked);
+            if ($realBlocked !== false && $realTarget !== false && self::isPathInside(self::normalizePath($realTarget), self::normalizePath($realBlocked))) {
+                return 'Folder backup tidak boleh berada di dalam folder publik web server (public/document root).';
+            }
+        }
+
+        if (! is_dir($trimmed) || ! is_writable($trimmed)) {
+            return 'Folder harus sudah ada dan dapat ditulis oleh aplikasi.';
+        }
+
+        return null;
+    }
+
+    private static function normalizePath(string $path): string
+    {
+        return rtrim(str_replace('\\', '/', $path), '/');
+    }
+
+    private static function isPathInside(string $target, string $directory): bool
+    {
+        return $target === $directory || str_starts_with($target, $directory.'/');
+    }
+
     private function resolveMysqlClientBinary(): string
     {
-        $configured = trim((string) env('BACKUP_MYSQL_PATH', ''));
+        $configured = trim((string) config('backup.mysql_path', ''));
         if ($configured !== '') {
             return $configured;
         }
 
-        $mysqldump = trim((string) env('BACKUP_MYSQLDUMP_PATH', 'mysqldump'));
+        $mysqldump = trim((string) config('backup.mysqldump_path', 'mysqldump'));
         if (str_contains($mysqldump, DIRECTORY_SEPARATOR) || str_contains($mysqldump, '/')) {
             $dir = dirname($mysqldump);
             $ext = str_ends_with(strtolower($mysqldump), '.exe') ? '.exe' : '';

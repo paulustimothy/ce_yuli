@@ -41,6 +41,6 @@ class User extends Authenticatable implements FilamentUser
 
     public function isOwner(): bool
     {
-        return ($this->role ?? 'owner') === 'owner';
+        return $this->role === 'owner';
     }
 }

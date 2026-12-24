@@ -4,6 +4,7 @@ namespace App\Filament\Pages;
 
 use App\Models\ActivityLog;
 use App\Models\Setting;
+use App\Services\BackupService;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Forms\Components\FileUpload;
@@ -136,7 +137,18 @@ class CompanySettingsPage extends Page
                             ])
                             ->required(),
                         TextInput::make('backup_keep_count')->label('Jumlah Backup Disimpan')->numeric()->minValue(1)->required(),
-                        TextInput::make('backup_extra_path')->label('Folder Salinan Tambahan (mis. D:\Backup)')->maxLength(255),
+                        TextInput::make('backup_extra_path')
+                            ->label('Folder Salinan Tambahan (opsional)')
+                            ->helperText('Catatan: folder ini tetap berada di akun hosting yang sama sehingga BUKAN pengganti salinan di luar hosting. Tetap unduh backup ke perangkat/penyimpanan lain.')
+                            ->maxLength(255)
+                            ->rules([
+                                fn (): \Closure => function (string $attribute, mixed $value, \Closure $fail): void {
+                                    $error = BackupService::validateExtraPath((string) $value);
+                                    if ($error !== null) {
+                                        $fail($error);
+                                    }
+                                },
+                            ]),
                     ]),
             ])
             ->statePath('data');

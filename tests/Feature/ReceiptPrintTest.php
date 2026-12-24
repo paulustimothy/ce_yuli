@@ -135,6 +135,21 @@ class ReceiptPrintTest extends TestCase
     {
         auth()->logout();
 
+        foreach ([
+            route('print.test-invoice'),
+            route('print.invoice', ['invoice' => 1]),
+            route('print.quotation', ['quotation' => 1]),
+            route('print.delivery-note', ['deliveryNote' => 1]),
+            route('print.receipt', [
+                'customer_id' => $this->customer->id,
+                'receipt_date' => '2026-11-02',
+                'number' => 'TT-00001',
+                'invoice_ids' => '1',
+            ]),
+        ] as $url) {
+            $this->get($url)->assertRedirect('/admin/login');
+        }
+
         $this->getJson(route('print.receipt', [
             'customer_id' => $this->customer->id,
             'receipt_date' => '2026-11-02',

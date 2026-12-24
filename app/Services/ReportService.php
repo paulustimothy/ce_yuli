@@ -676,10 +676,12 @@ class ReportService
                 $numerator = bcmul((string) $targetDiscount, (string) $lineSubTotal, 0);
                 $base = (int) bcdiv($numerator, (string) $effectiveSubTotal, 0);
                 $rem = (int) bcmod($numerator, (string) $effectiveSubTotal);
-            } else {
+            } elseif ($targetDiscount <= intdiv(PHP_INT_MAX, $lineSubTotal)) {
                 $numerator = $targetDiscount * $lineSubTotal;
                 $base = intdiv($numerator, $effectiveSubTotal);
                 $rem = $numerator % $effectiveSubTotal;
+            } else {
+                [$base, $rem] = $this->divmodProduct($targetDiscount, $lineSubTotal, $effectiveSubTotal);
             }
 
             $base = min($lineSubTotal, max(0, $base));
@@ -709,6 +711,48 @@ class ReportService
         }
 
         return $lineDiscounts;
+    }
+
+    /**
+     * Exact integer floor((a * b) / c) and remainder without overflowing PHP_INT_MAX.
+     * Precondition: 0 <= a <= c, 0 <= b <= c, c > 0.
+     *
+     * @return array{0: int, 1: int}
+     */
+    private function divmodProduct(int $a, int $b, int $c): array
+    {
+        if ($a > $b) {
+            [$a, $b] = [$b, $a];
+        }
+
+        $q = 0;
+        $r = 0;
+        $addQ = intdiv($b, $c);
+        $addR = $b % $c;
+
+        for ($x = $a; $x > 0; $x >>= 1) {
+            if (($x & 1) === 1) {
+                $q += $addQ;
+                if ($addR >= $c - $r) {
+                    $q++;
+                    $r = $addR - ($c - $r);
+                } else {
+                    $r += $addR;
+                }
+            }
+
+            if ($x > 1) {
+                $addQ <<= 1;
+                if ($addR >= $c - $addR) {
+                    $addQ++;
+                    $addR = $addR - ($c - $addR);
+                } else {
+                    $addR <<= 1;
+                }
+            }
+        }
+
+        return [$q, $r];
     }
 
     public function exportExcel(string $type, string $startDate, string $endDate, bool $onlyLowStock, string $targetPath): string

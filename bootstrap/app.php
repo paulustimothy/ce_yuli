@@ -17,6 +17,7 @@ return Application::configure(basePath: dirname(__DIR__))
             at: env('TRUSTED_PROXIES') ?: null,
             headers: Request::HEADER_X_FORWARDED_PROTO,
         );
+        $middleware->redirectGuestsTo('/admin/login');
         $middleware->append(SecurityHeadersMiddleware::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

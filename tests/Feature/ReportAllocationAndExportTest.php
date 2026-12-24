@@ -139,6 +139,32 @@ class ReportAllocationAndExportTest extends TestCase
         $this->assertSame($profit['total_profit'], collect($pagedItems->items())->sum('profit'));
     }
 
+    public function test_allocate_line_discounts_handles_large_values_without_bcmath(): void
+    {
+        $method = new ReflectionMethod(ReportService::class, 'allocateLineDiscounts');
+        $service = app(ReportService::class);
+
+        $lines = collect([6_000_000_000, 4_000_000_000])->map(fn (int $s) => new InvoiceItem(['sub_total' => $s]));
+        $alloc = $method->invoke($service, $lines, 10_000_000_000, 4_000_000_000);
+        $this->assertSame([2_400_000_000, 1_600_000_000], $alloc);
+
+        $oddLines = collect([3_333_333_333, 3_333_333_333, 3_333_333_334])->map(fn (int $s) => new InvoiceItem(['sub_total' => $s]));
+        $oddAlloc = $method->invoke($service, $oddLines, 10_000_000_000, 4_000_000_001);
+        $this->assertSame(4_000_000_001, array_sum($oddAlloc));
+        foreach ($oddAlloc as $idx => $amount) {
+            $this->assertGreaterThanOrEqual(0, $amount);
+            $this->assertLessThanOrEqual($oddLines[$idx]->sub_total, $amount);
+        }
+
+        // Near PHP_INT_MAX scale without overflowing
+        $hugeA = 3_000_000_000_000_000;
+        $hugeB = 2_000_000_000_000_001;
+        $hugeLines = collect([$hugeA, $hugeB])->map(fn (int $s) => new InvoiceItem(['sub_total' => $s]));
+        $hugeDiscount = 2_500_000_000_000_001;
+        $hugeAlloc = $method->invoke($service, $hugeLines, $hugeA + $hugeB, $hugeDiscount);
+        $this->assertSame($hugeDiscount, array_sum($hugeAlloc));
+    }
+
     public function test_report_export_excel_rejects_when_rows_exceed_limit(): void
     {
         for ($i = 1; $i <= 3; $i++) {

@@ -21,9 +21,9 @@ class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
-        $ownerEmail = trim((string) env('SEED_OWNER_EMAIL', ''));
-        $ownerPassword = (string) env('SEED_OWNER_PASSWORD', '');
-        $ownerName = trim((string) env('SEED_OWNER_NAME', 'Owner')) ?: 'Owner';
+        $ownerEmail = trim((string) config('seed.owner_email', ''));
+        $ownerPassword = (string) config('seed.owner_password', '');
+        $ownerName = trim((string) config('seed.owner_name', 'Owner')) ?: 'Owner';
 
         if ($ownerEmail === '' || $ownerPassword === '') {
             throw new \RuntimeException('SEED_OWNER_EMAIL dan SEED_OWNER_PASSWORD wajib diisi di .env sebelum menjalankan DatabaseSeeder.');

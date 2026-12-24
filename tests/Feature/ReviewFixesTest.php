@@ -530,7 +530,8 @@ class ReviewFixesTest extends TestCase
             $this->get($url)->assertStatus(403);
         }
 
-        // DatabaseSeeder requires env credentials
+        // DatabaseSeeder requires configured owner credentials
+        config(['seed.owner_email' => '', 'seed.owner_password' => '']);
         putenv('SEED_OWNER_EMAIL=');
         putenv('SEED_OWNER_PASSWORD=');
         $_ENV['SEED_OWNER_EMAIL'] = '';
@@ -538,7 +539,7 @@ class ReviewFixesTest extends TestCase
 
         try {
             app(DatabaseSeeder::class)->run();
-            $this->fail('DatabaseSeeder seharusnya mewajibkan SEED_OWNER_EMAIL dan SEED_OWNER_PASSWORD di .env.');
+            $this->fail('DatabaseSeeder seharusnya mewajibkan SEED_OWNER_EMAIL dan SEED_OWNER_PASSWORD.');
         } catch (RuntimeException) {
         }
     }
