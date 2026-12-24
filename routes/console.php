@@ -2,8 +2,15 @@
 
 use App\Models\BackupLog;
 use App\Models\Setting;
+use App\Services\ServerDiagnosticsService;
 use Illuminate\Support\Facades\Schedule;
 use Illuminate\Support\Facades\Schema;
+
+Schedule::call(static function (): void {
+    ServerDiagnosticsService::writeCronHeartbeat();
+})
+    ->name('cron-heartbeat')
+    ->everyMinute();
 
 Schedule::command('backup:run')
     ->everyMinute()

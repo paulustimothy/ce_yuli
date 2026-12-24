@@ -687,6 +687,50 @@ class BackupService
         return $target === $directory || str_starts_with($target, $directory.'/');
     }
 
+    public static function resolveBinary(string $configured, string $defaultName): ?string
+    {
+        $configured = trim($configured);
+
+        if ($configured !== '' && $configured !== $defaultName) {
+            if (is_file($configured) && is_executable($configured)) {
+                return $configured;
+            }
+
+            if (! str_contains($configured, DIRECTORY_SEPARATOR) && ! str_contains($configured, '/')) {
+                return self::findExecutableInSystem($configured);
+            }
+
+            return null;
+        }
+
+        return self::findExecutableInSystem($defaultName);
+    }
+
+    private static function findExecutableInSystem(string $name): ?string
+    {
+        $pathEnv = (string) getenv('PATH');
+        $directories = array_merge(
+            array_filter(explode(PATH_SEPARATOR, $pathEnv)),
+            ['/usr/bin', '/usr/local/bin', '/usr/local/mysql/bin'],
+        );
+
+        $seen = [];
+        foreach ($directories as $dir) {
+            $cleanDir = rtrim($dir, DIRECTORY_SEPARATOR);
+            if ($cleanDir === '' || isset($seen[$cleanDir])) {
+                continue;
+            }
+            $seen[$cleanDir] = true;
+
+            $candidate = $cleanDir.DIRECTORY_SEPARATOR.$name;
+            if (is_file($candidate) && is_executable($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
     private function resolveMysqlClientBinary(): string
     {
         $configured = trim((string) config('backup.mysql_path', ''));
