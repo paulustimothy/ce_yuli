@@ -33,6 +33,7 @@ class DocumentTransitionService
             if ($doc->items->isEmpty()) {
                 throw new DomainException('Stok Masuk harus memiliki minimal 1 barang.');
             }
+            $this->ensurePositiveQuantities($doc->items);
 
             $year = (int) $doc->date->format('Y');
             $doc->doc_year = $year;
@@ -166,6 +167,7 @@ class DocumentTransitionService
             if ($doc->items->isEmpty()) {
                 throw new DomainException('Penawaran harus memiliki minimal 1 barang.');
             }
+            $this->ensurePositiveQuantities($doc->items);
 
             $totals = $this->calculator->calculateTotals(
                 $doc->items->map(fn ($i) => ['quantity' => $i->quantity, 'unit_price' => $i->unit_price])->all(),
@@ -270,6 +272,7 @@ class DocumentTransitionService
             if ($doc->items->isEmpty()) {
                 throw new DomainException('Surat Jalan harus memiliki minimal 1 barang.');
             }
+            $this->ensurePositiveQuantities($doc->items);
 
             $year = (int) $doc->date->format('Y');
             $doc->doc_year = $year;
@@ -348,6 +351,7 @@ class DocumentTransitionService
             if ($doc->items->isEmpty()) {
                 throw new DomainException('Faktur harus memiliki minimal 1 barang.');
             }
+            $this->ensurePositiveQuantities($doc->items);
 
             if ($doc->delivery_note_id) {
                 $dn = DeliveryNote::with('items')->whereKey($doc->delivery_note_id)->lockForUpdate()->firstOrFail();
@@ -670,6 +674,18 @@ class DocumentTransitionService
             ->sort(fn (array $a, array $b): int => ($a[0] <=> $b[0]) ?: strcmp($a[1], $b[1]))
             ->values()
             ->all();
+    }
+
+    /**
+     * @param  Collection<int, mixed>  $lines
+     */
+    private function ensurePositiveQuantities(Collection $lines): void
+    {
+        foreach ($lines as $line) {
+            if ((float) $line->quantity <= 0) {
+                throw new DomainException('Jumlah barang harus lebih dari 0.');
+            }
+        }
     }
 
     /**

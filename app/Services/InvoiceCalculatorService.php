@@ -3,11 +3,16 @@
 namespace App\Services;
 
 use App\Models\Item;
+use DomainException;
 
 class InvoiceCalculatorService
 {
     public function calculateLine(float $quantity, int $unitPrice): int
     {
+        if ($quantity < 0) {
+            throw new DomainException('Jumlah barang tidak boleh negatif.');
+        }
+
         return (int) round($quantity * $unitPrice, 0, PHP_ROUND_HALF_UP);
     }
 

@@ -115,6 +115,10 @@ class InvoiceResource extends Resource
                         }),
                     DatePicker::make('due_date')
                         ->label('Jatuh Tempo')
+                        ->afterOrEqual('date')
+                        ->validationMessages([
+                            'after_or_equal' => 'Tanggal jatuh tempo tidak boleh lebih awal dari tanggal faktur.',
+                        ])
                         ->visible(fn (Get $get) => $get('payment_type') === 'credit')
                         ->required(fn (Get $get) => $get('payment_type') === 'credit'),
                     Hidden::make('delivery_note_id')->dehydrated(false),
@@ -195,10 +199,17 @@ class InvoiceResource extends Resource
                         ->numeric()
                         ->default(0)
                         ->minValue(0)
+                        ->rules([
+                            fn (Get $get): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get): void {
+                                if (($get('discount_type') ?? 'nominal') === 'percent' && (float) $value > 100) {
+                                    $fail('Diskon persen tidak boleh lebih dari 100%.');
+                                }
+                            },
+                        ])
                         ->dehydrateStateUsing(fn ($state): int => (int) ($state ?? 0))
                         ->live(onBlur: true),
                     Toggle::make('ppn_active')->label('PPN Aktif')->default(true)->live(),
-                    TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->default($setting->ppn_rate)->required()->live(onBlur: true),
+                    TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->default($setting->ppn_rate)->required()->live(onBlur: true),
                     Select::make('stamp_duty_override')
                         ->label('Area Meterai')
                         ->options([

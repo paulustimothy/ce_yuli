@@ -57,7 +57,14 @@ class QuotationResource extends Resource
                 ->schema([
                     TextInput::make('number')->label('No. Penawaran')->disabled()->placeholder('Otomatis saat Terbit'),
                     DatePicker::make('date')->label('Tanggal')->default(today())->required(),
-                    DatePicker::make('valid_until')->label('Berlaku Sampai')->default(today()->addDays(14))->required(),
+                    DatePicker::make('valid_until')
+                        ->label('Berlaku Sampai')
+                        ->afterOrEqual('date')
+                        ->validationMessages([
+                            'after_or_equal' => 'Tanggal berlaku sampai tidak boleh lebih awal dari tanggal penawaran.',
+                        ])
+                        ->default(today()->addDays(14))
+                        ->required(),
                     Select::make('payment_type')
                         ->label('Syarat Pembayaran')
                         ->options(['cash' => 'Cash', 'credit' => 'Kredit'])
@@ -134,10 +141,17 @@ class QuotationResource extends Resource
                         ->numeric()
                         ->default(0)
                         ->minValue(0)
+                        ->rules([
+                            fn (Get $get): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get): void {
+                                if (($get('discount_type') ?? 'nominal') === 'percent' && (float) $value > 100) {
+                                    $fail('Diskon persen tidak boleh lebih dari 100%.');
+                                }
+                            },
+                        ])
                         ->dehydrateStateUsing(fn ($state): int => (int) ($state ?? 0))
                         ->live(onBlur: true),
                     Toggle::make('ppn_active')->label('PPN Aktif')->default(true)->live(),
-                    TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->default($setting->ppn_rate)->required()->live(onBlur: true),
+                    TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->default($setting->ppn_rate)->required()->live(onBlur: true),
                     TextInput::make('signer_name')->label('Penandatangan')->default($setting->signer_name),
                     TextEntry::make('summary_preview')
                         ->label('Ringkasan Total')

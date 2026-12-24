@@ -14,6 +14,10 @@ class StockReconcileCommand extends Command
     public function handle(StockService $stockService): int
     {
         $fix = (bool) $this->option('fix');
+        if ($fix) {
+            $this->warn('PERINGATAN: Jalankan stock:reconcile --fix di luar jam operasional ramai.');
+        }
+
         $discrepancies = $stockService->reconcile($fix);
 
         if ($discrepancies === []) {

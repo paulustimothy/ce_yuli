@@ -63,6 +63,42 @@ class StockService
     public function reconcile(bool $fix = false): array
     {
         $discrepancies = [];
+
+        if ($fix) {
+            foreach (Item::orderBy('id')->pluck('id') as $itemId) {
+                $diff = DB::transaction(function () use ($itemId): ?array {
+                    $lockedItem = Item::whereKey($itemId)->lockForUpdate()->first();
+                    if (! $lockedItem) {
+                        return null;
+                    }
+
+                    $ledger = round((float) StockMovement::where('item_id', $lockedItem->id)->sum('quantity'), 3);
+                    $cached = round((float) $lockedItem->current_stock, 3);
+
+                    if (abs($ledger - $cached) <= 0.0001) {
+                        return null;
+                    }
+
+                    $lockedItem->update(['current_stock' => $ledger]);
+
+                    return [
+                        'item_id' => $lockedItem->id,
+                        'code' => $lockedItem->code,
+                        'name' => $lockedItem->name,
+                        'cached' => $cached,
+                        'ledger' => $ledger,
+                        'diff' => round($ledger - $cached, 3),
+                    ];
+                });
+
+                if ($diff !== null) {
+                    $discrepancies[] = $diff;
+                }
+            }
+
+            return $discrepancies;
+        }
+
         $ledgerSums = StockMovement::query()
             ->selectRaw('item_id, COALESCE(SUM(quantity), 0) as total_qty')
             ->groupBy('item_id')
@@ -81,10 +117,6 @@ class StockService
                     'ledger' => $ledger,
                     'diff' => round($ledger - $cached, 3),
                 ];
-
-                if ($fix) {
-                    $item->update(['current_stock' => $ledger]);
-                }
             }
         }
 
