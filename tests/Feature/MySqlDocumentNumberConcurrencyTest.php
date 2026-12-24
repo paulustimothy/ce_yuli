@@ -25,7 +25,7 @@ class MySqlDocumentNumberConcurrencyTest extends TestCase
 
         try {
             $startAt = microtime(true) + 0.8;
-            $workerScript = base_path('review-tmp/concurrent_worker.php');
+            $workerScript = base_path('tests/Support/concurrent_worker.php');
             $procs = [];
             $pipes = [];
 

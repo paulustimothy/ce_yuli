@@ -227,10 +227,15 @@ class BackupHardeningTest extends TestCase
         Artisan::call('migrate', ['--database' => 'sqlite_shutdown_test', '--force' => true]);
         Setting::current();
 
-        $script = <<<'PHP'
+        $scriptPath = storage_path('app/test_dying_backup.php');
+        $script = str_replace(
+            '__BASE_PATH__',
+            var_export(base_path(), true),
+            <<<'PHP'
 <?php
-require __DIR__.'/../vendor/autoload.php';
-$app = require __DIR__.'/../bootstrap/app.php';
+$basePath = __BASE_PATH__;
+require $basePath.'/vendor/autoload.php';
+$app = require $basePath.'/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
 class DyingBackupService extends App\Services\BackupService
@@ -242,8 +247,8 @@ class DyingBackupService extends App\Services\BackupService
 }
 
 (new DyingBackupService())->run(true);
-PHP;
-        $scriptPath = base_path('review-tmp/test_dying_backup.php');
+PHP
+        );
         File::put($scriptPath, $script);
 
         try {
