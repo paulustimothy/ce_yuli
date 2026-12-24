@@ -1,0 +1,125 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Pages\ImportInitialStockPage;
+use App\Models\Item;
+use App\Models\Setting;
+use App\Models\User;
+use App\Services\InitialStockImportService;
+use DomainException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Livewire;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use Tests\TestCase;
+
+class InitialStockImportHardeningTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $owner;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Setting::current();
+
+        $this->owner = User::create([
+            'name' => 'Owner',
+            'email' => 'owner@toko.local',
+            'password' => 'Owner12345!',
+            'role' => 'owner',
+        ]);
+        $this->actingAs($this->owner);
+    }
+
+    public function test_deterministic_number_parser_covers_id_intl_numeric_and_empty(): void
+    {
+        // Format Indonesia (default)
+        $this->assertSame(1000, InitialStockImportService::parseNumber('1.000', 'id', false));
+        $this->assertSame(1000.0, InitialStockImportService::parseNumber('1.000', 'id', true));
+        $this->assertSame(1000.5, InitialStockImportService::parseNumber('1.000,50', 'id', true));
+        $this->assertSame(1001, InitialStockImportService::parseNumber('1.000,50', 'id', false));
+        $this->assertNull(InitialStockImportService::parseNumber('1,000.50', 'id', true));
+        $this->assertSame(1500000, InitialStockImportService::parseNumber('Rp 1.500.000', 'id', false));
+        $this->assertSame(0, InitialStockImportService::parseNumber('', 'id', false));
+        $this->assertSame(0.0, InitialStockImportService::parseNumber(null, 'id', true));
+
+        // Format Internasional
+        $this->assertSame(1000.5, InitialStockImportService::parseNumber('1,000.50', 'intl', true));
+        $this->assertSame(1001, InitialStockImportService::parseNumber('1,000.50', 'intl', false));
+        $this->assertNull(InitialStockImportService::parseNumber('1.000,50', 'intl', true));
+        $this->assertSame(1.0, InitialStockImportService::parseNumber('1.000', 'intl', true));
+        $this->assertSame(1500000, InitialStockImportService::parseNumber('Rp 1,500,000', 'intl', false));
+        $this->assertSame(0, InitialStockImportService::parseNumber('', 'intl', false));
+
+        // Sel bertipe numerik dipakai apa adanya
+        $this->assertSame(1234.567, InitialStockImportService::parseNumber(1234.567, 'id', true));
+        $this->assertSame(1234.567, InitialStockImportService::parseNumber(1234.567, 'intl', true));
+        $this->assertSame(50000, InitialStockImportService::parseNumber(50000, 'id', false));
+    }
+
+    public function test_csv_preview_caps_livewire_rows_at_100_and_cleans_up_staging_file(): void
+    {
+        Storage::fake('local');
+        Item::create(['code' => 'CSV-0001', 'name' => 'Existing', 'unit' => 'PCS']);
+
+        $lines = [implode(',', InitialStockImportService::HEADERS)];
+        for ($i = 1; $i <= 150; $i++) {
+            $code = sprintf('CSV-%04d', $i);
+            $lines[] = "{$code},Barang {$i},,,Umum,PCS,\"Rp 10.000\",\"15.000\",\"2,5\",1,";
+        }
+        $csvContent = implode("\n", $lines)."\n";
+        $upload = UploadedFile::fake()->createWithContent('stok.csv', $csvContent)->mimeType('text/csv');
+
+        $page = Livewire::test(ImportInitialStockPage::class)
+            ->set('data.file_path', [$upload])
+            ->set('data.number_format', 'id')
+            ->set('data.duplicate_mode', 'update')
+            ->call('preview')
+            ->assertSet('totalRows', 150)
+            ->assertSet('validCount', 150)
+            ->assertSet('newCount', 149)
+            ->assertSet('updateCount', 1)
+            ->assertSet('errorCount', 0);
+
+        $this->assertCount(100, $page->get('previewRows'));
+        $token = (string) $page->get('stagingToken');
+        $this->assertNotEmpty($token);
+        $stagingFile = config('import.staging_dir').DIRECTORY_SEPARATOR.$token.'.jsonl';
+        $this->assertFileExists($stagingFile);
+
+        $page->call('runImport');
+        $this->assertFileDoesNotExist($stagingFile);
+        $this->assertSame(150, Item::count());
+        $this->assertSame(10000, Item::where('code', 'CSV-0002')->firstOrFail()->cost_price);
+        $this->assertEquals(2.5, Item::where('code', 'CSV-0002')->firstOrFail()->current_stock);
+    }
+
+    public function test_xlsx_over_configured_row_limit_is_rejected_with_csv_hint(): void
+    {
+        config(['import.max_xlsx_rows' => 2]);
+
+        $path = storage_path('app/test_over_limit_import.xlsx');
+        $spreadsheet = new Spreadsheet;
+        $spreadsheet->getActiveSheet()->fromArray([
+            InitialStockImportService::HEADERS,
+            ['X-1', 'Item 1', '', '', '', 'PCS', 1000, 2000, 1, 0, ''],
+            ['X-2', 'Item 2', '', '', '', 'PCS', 1000, 2000, 1, 0, ''],
+            ['X-3', 'Item 3', '', '', '', 'PCS', 1000, 2000, 1, 0, ''],
+        ], null, 'A1');
+        (new Xlsx($spreadsheet))->save($path);
+        $spreadsheet->disconnectWorksheets();
+
+        try {
+            $this->expectException(DomainException::class);
+            $this->expectExceptionMessage('CSV');
+            app(InitialStockImportService::class)->stagePreview($path);
+        } finally {
+            @unlink($path);
+        }
+    }
+}
