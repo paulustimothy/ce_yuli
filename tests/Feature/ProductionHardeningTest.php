@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Setting;
 use App\Models\User;
+use Filament\Auth\MultiFactor\App\AppAuthentication;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -32,7 +33,7 @@ class ProductionHardeningTest extends TestCase
         $response->assertHeader('Strict-Transport-Security', 'max-age=31536000');
     }
 
-    public function test_owner_can_access_the_profile_page(): void
+    public function test_owner_profile_and_optional_two_factor_authentication_work(): void
     {
         Setting::current();
 
@@ -43,13 +44,28 @@ class ProductionHardeningTest extends TestCase
             'role' => 'owner',
         ]);
 
+        // Owner tanpa 2FA tetap bisa mengakses panel secara normal
         $this->actingAs($owner)->get('/admin')->assertStatus(200);
         $this->actingAs($owner)->get('/admin/profile')->assertStatus(200);
-    }
 
-    public function test_user_table_does_not_store_mfa_secrets(): void
-    {
-        $this->assertFalse(Schema::hasColumn('users', 'app_authentication_secret'));
-        $this->assertFalse(Schema::hasColumn('users', 'app_authentication_recovery_codes'));
+        $this->assertTrue(Schema::hasColumn('users', 'app_authentication_secret'));
+        $this->assertTrue(Schema::hasColumn('users', 'app_authentication_recovery_codes'));
+
+        /** @var AppAuthentication $provider */
+        $provider = app(AppAuthentication::class);
+        $this->assertFalse($provider->isEnabled($owner));
+
+        $secret = $provider->generateSecret();
+        $provider->saveSecret($owner, $secret);
+        $provider->saveRecoveryCodes($owner, $provider->generateRecoveryCodes());
+
+        $owner->refresh();
+        $this->assertTrue($provider->isEnabled($owner));
+        $this->assertTrue($provider->verifyCode($provider->getCurrentCode($owner), $secret));
+
+        $this->artisan('user:reset-2fa', ['email' => 'owner@toko.local'])->assertSuccessful();
+        $owner->refresh();
+        $this->assertFalse($provider->isEnabled($owner));
+        $this->assertNull($owner->getAppAuthenticationRecoveryCodes());
     }
 }

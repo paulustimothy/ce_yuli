@@ -200,9 +200,32 @@ class CompanySettingsPage extends Page
     {
         $state = $this->form->getState();
         $setting = Setting::current();
+        $before = $setting->getAttributes();
         $setting->update($state);
+        $after = $setting->fresh()?->getAttributes() ?? [];
 
-        ActivityLog::record('pengaturan', 'Memperbarui pengaturan perusahaan', $setting);
+        $ignoredFields = [
+            'updated_at',
+            'created_at',
+            'last_backup_at',
+            'last_backup_status',
+            'last_backup_message',
+            'backup_last_size_pruned_at',
+        ];
+        $changes = [];
+        foreach (array_keys($state) as $field) {
+            if (in_array($field, $ignoredFields, true) || preg_match('/secret|password|token|key/i', (string) $field) === 1) {
+                continue;
+            }
+
+            $oldVal = $before[$field] ?? null;
+            $newVal = $after[$field] ?? null;
+            if ((string) $oldVal !== (string) $newVal) {
+                $changes[$field] = ['old' => $oldVal, 'new' => $newVal];
+            }
+        }
+
+        ActivityLog::record('pengaturan', 'Memperbarui pengaturan perusahaan', $setting, ['changes' => $changes]);
 
         Notification::make()
             ->title('Pengaturan berhasil disimpan')

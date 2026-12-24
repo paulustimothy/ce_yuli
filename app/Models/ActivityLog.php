@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use DomainException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
@@ -11,6 +12,17 @@ class ActivityLog extends Model
     public $timestamps = false;
 
     protected $guarded = ['id'];
+
+    protected static function booted(): void
+    {
+        static::updating(function (): void {
+            throw new DomainException('ActivityLog bersifat append-only dan tidak dapat diubah.');
+        });
+
+        static::deleting(function (): void {
+            throw new DomainException('ActivityLog bersifat append-only dan tidak dapat dihapus.');
+        });
+    }
 
     protected function casts(): array
     {
