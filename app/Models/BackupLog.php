@@ -13,8 +13,10 @@ class BackupLog extends Model
     protected function casts(): array
     {
         return [
+            'size_bytes' => 'integer',
             'started_at' => 'datetime',
             'finished_at' => 'datetime',
+            'last_downloaded_at' => 'datetime',
         ];
     }
 

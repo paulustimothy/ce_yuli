@@ -3,7 +3,9 @@
 namespace App\Filament\Pages;
 
 use App\Helpers\FormatHelper;
+use App\Models\BackupLog;
 use App\Services\BackupService;
+use App\Services\ServerDiagnosticsService;
 use BackedEnum;
 use Carbon\CarbonInterface;
 use Filament\Actions\Action;
@@ -21,6 +23,7 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema as SchemaFacade;
 use Illuminate\Support\Facades\Storage;
 use UnitEnum;
 
@@ -45,26 +48,31 @@ class BackupPage extends Page implements HasTable
 
     protected function getHeaderActions(): array
     {
+        $maxUploadIni = (string) ini_get('upload_max_filesize');
+        $maxUploadBytes = ServerDiagnosticsService::parseIniBytes($maxUploadIni);
+        $maxUploadKb = $maxUploadBytes > 0 ? (int) floor($maxUploadBytes / 1024) : null;
+
         return [
             Action::make('restoreUpload')
-                ->label('Restore dari Upload (.sql)')
+                ->label('Restore dari Upload (.sql / .sql.gz)')
                 ->icon('heroicon-o-arrow-up-tray')
                 ->color('warning')
-                ->modalHeading('Restore Database dari File .sql')
-                ->modalDescription('PERINGATAN: Seluruh data saat ini akan ditimpa oleh isi file SQL. Backup pengaman dibuat otomatis sebelum restore. Untuk file berukuran besar, jalankan: php artisan backup:restore "path/ke/file.sql".')
+                ->modalHeading('Restore Database dari File Backup')
+                ->modalDescription("PERINGATAN: Seluruh data saat ini akan ditimpa dan semua sesi login akan berakhir setelah restore. Backup pengaman dibuat otomatis sebelum restore. Batas upload server: {$maxUploadIni}. Untuk file lebih besar, jalankan: php artisan backup:restore \"path/ke/file.sql.gz\".")
                 ->form([
                     FileUpload::make('sql_file')
-                        ->label('File Backup (.sql)')
+                        ->label('File Backup (.sql / .sql.gz)')
                         ->disk('local')
                         ->directory('tmp-restore')
-                        ->helperText('Untuk file besar (> 100 MB), gunakan perintah terminal: php artisan backup:restore "path/ke/file.sql".')
+                        ->when($maxUploadKb !== null, fn (FileUpload $component): FileUpload => $component->maxSize($maxUploadKb))
+                        ->helperText("Maksimum ukuran upload sesuai server (upload_max_filesize = {$maxUploadIni}). Untuk file besar, gunakan perintah SSH: php artisan backup:restore \"path/ke/file.sql.gz\".")
                         ->rules([
                             fn (): \Closure => function (string $attribute, mixed $value, \Closure $fail): void {
-                                $name = is_object($value) && method_exists($value, 'getClientOriginalName')
+                                $name = strtolower(is_object($value) && method_exists($value, 'getClientOriginalName')
                                     ? $value->getClientOriginalName()
-                                    : (string) $value;
-                                if (! str_ends_with(strtolower($name), '.sql')) {
-                                    $fail('File harus berekstensi .sql.');
+                                    : (string) $value);
+                                if (! str_ends_with($name, '.sql') && ! str_ends_with($name, '.sql.gz')) {
+                                    $fail('File harus berekstensi .sql atau .sql.gz.');
                                 }
                             },
                         ])
@@ -80,12 +88,13 @@ class BackupPage extends Page implements HasTable
                     $fullPath = $disk->path($relativePath);
 
                     try {
-                        if (! str_ends_with(strtolower($relativePath), '.sql')) {
-                            throw new \RuntimeException('File harus berekstensi .sql.');
+                        $lower = strtolower($relativePath);
+                        if (! str_ends_with($lower, '.sql') && ! str_ends_with($lower, '.sql.gz')) {
+                            throw new \RuntimeException('File harus berekstensi .sql atau .sql.gz.');
                         }
                         $res = app(BackupService::class)->restoreSql($fullPath);
                         Notification::make()
-                            ->title("Restore berhasil (backup pengaman: {$res['pre_backup_folder']})")
+                            ->title("Restore berhasil (backup pengaman: {$res['pre_backup_folder']}). Semua sesi login akan berakhir.")
                             ->success()
                             ->send();
                     } catch (\Throwable $e) {
@@ -100,12 +109,12 @@ class BackupPage extends Page implements HasTable
                 ->label('Backup Manual CSV')
                 ->icon('heroicon-o-document-text')
                 ->color('gray')
-                ->action(fn () => $this->runBackupWithFormats(['csv'], 'Backup CSV berhasil dibuat')),
+                ->action(fn () => $this->runBackupWithFormats(['csv'], 'Backup CSV (arsip baca) berhasil dibuat')),
             Action::make('runExcelBackup')
                 ->label('Backup Manual Excel')
                 ->icon('heroicon-o-table-cells')
                 ->color('gray')
-                ->action(fn () => $this->runBackupWithFormats(['excel'], 'Backup Excel berhasil dibuat')),
+                ->action(fn () => $this->runBackupWithFormats(['excel'], 'Backup Excel (arsip baca) berhasil dibuat')),
             Action::make('runBackup')
                 ->label('Jalankan Backup Sekarang')
                 ->icon('heroicon-o-arrow-down-tray')
@@ -117,6 +126,8 @@ class BackupPage extends Page implements HasTable
     {
         return $schema
             ->components([
+                Section::make('Tentang Format Backup')
+                    ->description('CSV/Excel: Arsip untuk dibaca. Bukan backup pemulihan. Backup pemulihan adalah SQL. Format file pemulihan adalah .sql.gz — unduh backup secara berkala ke perangkat atau penyimpanan di luar server hosting.'),
                 Section::make('Status Terakhir')
                     ->columns(3)
                     ->schema([
@@ -175,9 +186,9 @@ class BackupPage extends Page implements HasTable
                     ->label('Restore')
                     ->icon('heroicon-o-arrow-path')
                     ->color('danger')
-                    ->visible(fn (array $record): bool => str_ends_with(strtolower($record['name']), '.sql'))
+                    ->visible(fn (array $record): bool => $this->isRestorableSqlFile($record['name']))
                     ->modalHeading(fn (array $record): string => "Restore {$record['name']}?")
-                    ->modalDescription('PERINGATAN: Seluruh data saat ini akan ditimpa. Backup pengaman akan dibuat otomatis terlebih dahulu.')
+                    ->modalDescription('PERINGATAN: Seluruh data saat ini akan ditimpa dan semua sesi login akan berakhir setelah restore. Backup pengaman akan dibuat otomatis terlebih dahulu.')
                     ->form([
                         TextInput::make('confirmation')
                             ->label('Ketik RESTORE untuk konfirmasi')
@@ -193,7 +204,7 @@ class BackupPage extends Page implements HasTable
 
     public function runBackup(): void
     {
-        $this->runBackupWithFormats(['sql'], 'Backup SQL berhasil dibuat');
+        $this->runBackupWithFormats(['sql'], 'Backup SQL (.sql.gz) berhasil dibuat');
     }
 
     /**
@@ -213,7 +224,7 @@ class BackupPage extends Page implements HasTable
     }
 
     /**
-     * @return array{status: ?string, at: ?CarbonInterface, last_success_at: ?CarbonInterface, message: ?string, is_stale_running: bool, needs_catch_up: bool}
+     * @return array{status: ?string, at: ?CarbonInterface, last_success_at: ?CarbonInterface, message: ?string, is_stale_running: bool, needs_catch_up: bool, download_overdue: bool, size_pruned_at: ?CarbonInterface}
      */
     private function statusSummary(): array
     {
@@ -230,15 +241,40 @@ class BackupPage extends Page implements HasTable
             return null;
         }
 
-        return response()->download($realFile);
+        if (SchemaFacade::hasTable('backup_logs') && SchemaFacade::hasColumn('backup_logs', 'last_downloaded_at')) {
+            $folder = basename(dirname($realFile));
+            BackupLog::where('folder', $folder)->update(['last_downloaded_at' => now()]);
+        }
+
+        $filename = basename($realFile);
+
+        return response()->streamDownload(function () use ($realFile): void {
+            $handle = fopen($realFile, 'rb');
+            if ($handle === false) {
+                return;
+            }
+
+            try {
+                while (! feof($handle)) {
+                    $buffer = fread($handle, 65536);
+                    if ($buffer === false) {
+                        break;
+                    }
+                    echo $buffer;
+                    flush();
+                }
+            } finally {
+                fclose($handle);
+            }
+        }, $filename);
     }
 
     public function restoreFromBackup(string $path): void
     {
         $realFile = $this->resolveBackupFilePath($path);
 
-        if ($realFile === null || ! str_ends_with(strtolower($realFile), '.sql')) {
-            Notification::make()->title('File backup .sql tidak ditemukan')->danger()->send();
+        if ($realFile === null || ! $this->isRestorableSqlFile($realFile)) {
+            Notification::make()->title('File backup .sql/.sql.gz tidak ditemukan')->danger()->send();
 
             return;
         }
@@ -246,12 +282,19 @@ class BackupPage extends Page implements HasTable
         try {
             $res = app(BackupService::class)->restoreSql($realFile);
             Notification::make()
-                ->title("Restore berhasil (backup pengaman: {$res['pre_backup_folder']})")
+                ->title("Restore berhasil (backup pengaman: {$res['pre_backup_folder']}). Semua sesi login akan berakhir.")
                 ->success()
                 ->send();
         } catch (\Throwable $e) {
             Notification::make()->title('Restore gagal: '.$e->getMessage())->danger()->send();
         }
+    }
+
+    private function isRestorableSqlFile(string $name): bool
+    {
+        $lower = strtolower($name);
+
+        return str_ends_with($lower, '.sql') || str_ends_with($lower, '.sql.gz');
     }
 
     private function resolveBackupFilePath(string $path): ?string
@@ -285,7 +328,7 @@ class BackupPage extends Page implements HasTable
                     'folder' => $folder,
                     'name' => $file->getFilename(),
                     'path' => $path,
-                    'size' => number_format($file->getSize() / 1024, 1).' KB',
+                    'size' => ServerDiagnosticsService::formatBytes($file->getSize()),
                 ];
             }
         }

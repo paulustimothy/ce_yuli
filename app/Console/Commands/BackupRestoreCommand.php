@@ -8,10 +8,10 @@ use Illuminate\Console\Command;
 class BackupRestoreCommand extends Command
 {
     protected $signature = 'backup:restore
-        {file : Path file backup .sql}
+        {file : Path file backup .sql atau .sql.gz}
         {--force : Lewati konfirmasi interaktif}';
 
-    protected $description = 'Restore database dari file backup .sql secara streaming';
+    protected $description = 'Restore database dari file backup .sql atau .sql.gz secara streaming';
 
     public function handle(BackupService $backupService): int
     {
@@ -26,7 +26,7 @@ class BackupRestoreCommand extends Command
 
         if (! $this->option('force')) {
             $confirmed = $this->confirm(
-                "PERINGATAN: Seluruh data saat ini akan ditimpa dari '{$resolvedPath}'. Backup pengaman akan dibuat otomatis sebelum restore. Lanjutkan?",
+                "PERINGATAN: Seluruh data saat ini akan ditimpa dari '{$resolvedPath}' dan semua sesi login akan berakhir setelah restore. Backup pengaman akan dibuat otomatis sebelum restore. Lanjutkan?",
                 false,
             );
 
@@ -40,7 +40,7 @@ class BackupRestoreCommand extends Command
         try {
             $this->info('Membuat backup pengaman dan menjalankan restore streaming...');
             $result = $backupService->restoreSql($resolvedPath);
-            $this->info("Restore berhasil. Backup pengaman tersimpan di folder: {$result['pre_backup_folder']}");
+            $this->info("Restore berhasil. Backup pengaman tersimpan di folder: {$result['pre_backup_folder']}. Semua sesi login akan berakhir.");
 
             return self::SUCCESS;
         } catch (\Throwable $e) {

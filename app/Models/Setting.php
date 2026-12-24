@@ -32,6 +32,8 @@ class Setting extends Model
             'stock_in_digits' => 'integer',
             'stock_in_start_number' => 'integer',
             'backup_keep_count' => 'integer',
+            'backup_max_total_mb' => 'integer',
+            'backup_last_size_pruned_at' => 'datetime',
             'last_backup_at' => 'datetime',
         ];
     }

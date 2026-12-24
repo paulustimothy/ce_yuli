@@ -107,18 +107,26 @@ class BackupHardeningTest extends TestCase
         $dir = app(BackupService::class)->backupRoot().DIRECTORY_SEPARATOR.$log->folder;
         $files = collect(File::files($dir))->map->getFilename()->all();
         $this->assertCount(1, $files);
-        $this->assertStringEndsWith('.sql', $files[0]);
+        $this->assertStringEndsWith('.sql.gz', $files[0]);
 
-        // Manual CSV Zip streaming
+        // Manual CSV Zip streaming includes detail line item datasets (T-21)
         $csvZip = storage_path('app/test_manual_csv.zip');
         @unlink($csvZip);
         app(BackupService::class)->exportCsvZip($csvZip);
         $zip = new ZipArchive;
         $this->assertTrue($zip->open($csvZip) === true);
         $itemsCsv = (string) $zip->getFromName('Items.csv');
+        $invoiceItemsCsv = (string) $zip->getFromName('Item_Faktur.csv');
+        $this->assertNotFalse($zip->locateName('Item_Surat_Jalan.csv'));
+        $this->assertNotFalse($zip->locateName('Item_Penawaran.csv'));
+        $this->assertNotFalse($zip->locateName('Item_Stok_Masuk.csv'));
+        $this->assertNotFalse($zip->locateName('Penyesuaian_Stok.csv'));
+        $fakturCsv = (string) $zip->getFromName('Faktur.csv');
         $zip->close();
         @unlink($csvZip);
         $this->assertStringContainsString('BK-100', $itemsCsv);
+        $this->assertStringContainsString('Harga Modal Snapshot', $invoiceItemsCsv);
+        $this->assertStringContainsString('Nominal Diskon', $fakturCsv);
 
         // Manual Excel streaming succeeds under limit & rejects above limit
         $xlsxPath = storage_path('app/test_manual_excel.xlsx');
@@ -300,7 +308,7 @@ PHP;
             // Menolak konfirmasi membatalkan restore
             $this->artisan('backup:restore', ['file' => $backup['sql']])
                 ->expectsConfirmation(
-                    "PERINGATAN: Seluruh data saat ini akan ditimpa dari '{$backup['sql']}'. Backup pengaman akan dibuat otomatis sebelum restore. Lanjutkan?",
+                    "PERINGATAN: Seluruh data saat ini akan ditimpa dari '{$backup['sql']}' dan semua sesi login akan berakhir setelah restore. Backup pengaman akan dibuat otomatis sebelum restore. Lanjutkan?",
                     'no',
                 )
                 ->assertSuccessful();
@@ -309,7 +317,7 @@ PHP;
             // Menyetujui konfirmasi menjalankan pre-backup & restore
             $this->artisan('backup:restore', ['file' => $backup['sql']])
                 ->expectsConfirmation(
-                    "PERINGATAN: Seluruh data saat ini akan ditimpa dari '{$backup['sql']}'. Backup pengaman akan dibuat otomatis sebelum restore. Lanjutkan?",
+                    "PERINGATAN: Seluruh data saat ini akan ditimpa dari '{$backup['sql']}' dan semua sesi login akan berakhir setelah restore. Backup pengaman akan dibuat otomatis sebelum restore. Lanjutkan?",
                     'yes',
                 )
                 ->assertSuccessful();

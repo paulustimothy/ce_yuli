@@ -329,7 +329,8 @@ class ReviewFixesTest extends TestCase
 
             $backupService = app(BackupService::class);
             $res = $backupService->run(false);
-            $sql = File::get($res['sql']);
+            $this->assertStringEndsWith('.sql.gz', (string) $res['sql']);
+            $sql = (string) gzdecode(File::get($res['sql']));
 
             $this->assertStringContainsString('INSERT INTO "customers"', $sql);
             $this->assertStringContainsString('PT. DATA BACKUP', $sql);

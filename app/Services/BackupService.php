@@ -13,23 +13,47 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use OpenSpout\Common\Entity\Row;
 use OpenSpout\Writer\XLSX\Writer;
-use Symfony\Component\Process\Process;
 use ZipArchive;
 
 class BackupService
 {
     public const EXCEL_MAX_TOTAL_ROWS = 200000;
 
+    public const MIN_KEEP_BACKUPS = 3;
+
+    public const DEFAULT_MAX_TOTAL_MB = 300;
+
     private const CHUNK_SIZE = 2000;
+
+    private const STREAM_CHUNK_BYTES = 65536;
 
     public function backupRoot(): string
     {
         return storage_path('app/backups');
     }
 
+    public function ensureProtectedBackupRoot(): string
+    {
+        $root = $this->backupRoot();
+        File::ensureDirectoryExists($root);
+
+        $htaccess = $root.DIRECTORY_SEPARATOR.'.htaccess';
+        if (! File::exists($htaccess)) {
+            $rules = "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n";
+            File::put($htaccess, $rules);
+        }
+
+        $indexHtml = $root.DIRECTORY_SEPARATOR.'index.html';
+        if (! File::exists($indexHtml)) {
+            File::put($indexHtml, '');
+        }
+
+        return $root;
+    }
+
     /**
      * @param  array<int, string>|null  $formats
-     * @return array{folder: string, sql: ?string, excel: ?string, csv_zip: ?string, extra_copied: bool, log_id: ?int}
+     * @return array{folder: string, sql: ?string, excel: ?string, csv_zip: ?string, extra_copied: bool, log_id: ?int, size_bytes: int, size_pruned: bool}
      */
     public function run(bool $automatic = false, bool $rotate = true, ?array $formats = null, string $logType = ''): array
     {
@@ -40,14 +64,15 @@ class BackupService
         }
 
         $setting = Setting::current();
+        $root = $this->ensureProtectedBackupRoot();
         $timestamp = now()->format('Y-m-d_His');
         $folderName = $timestamp;
         $suffix = 1;
-        while (File::exists($this->backupRoot().DIRECTORY_SEPARATOR.$folderName)) {
+        while (File::exists($root.DIRECTORY_SEPARATOR.$folderName)) {
             $folderName = $timestamp.'_'.$suffix++;
         }
 
-        $dir = $this->backupRoot().DIRECTORY_SEPARATOR.$folderName;
+        $dir = $root.DIRECTORY_SEPARATOR.$folderName;
         File::ensureDirectoryExists($dir);
 
         $resolvedLogType = $logType !== '' ? $logType : ($automatic ? 'automatic' : 'manual');
@@ -67,7 +92,7 @@ class BackupService
             $csvZipPath = null;
 
             if (in_array('sql', $selectedFormats, true)) {
-                $sqlPath = $this->exportSql($dir.DIRECTORY_SEPARATOR."database_{$folderName}.sql");
+                $sqlPath = $this->exportSql($dir.DIRECTORY_SEPARATOR."database_{$folderName}.sql.gz");
             }
             if (in_array('excel', $selectedFormats, true)) {
                 $excelPath = $this->exportExcel($dir.DIRECTORY_SEPARATOR."data_{$folderName}.xlsx");
@@ -75,6 +100,8 @@ class BackupService
             if (in_array('csv', $selectedFormats, true)) {
                 $csvZipPath = $this->exportCsvZip($dir.DIRECTORY_SEPARATOR."csv_{$folderName}.zip");
             }
+
+            $sizeBytes = $this->directorySizeBytes($dir);
 
             $extraCopied = false;
             $extraDir = trim((string) ($setting->backup_extra_path ?: config('backup.extra_path', '')));
@@ -89,29 +116,42 @@ class BackupService
                 $extraCopied = true;
             }
 
+            $sizePruned = false;
             if ($rotate) {
-                $this->rotateOldBackups((int) ($setting->backup_keep_count ?: 30));
+                $maxMb = (int) ($setting->backup_max_total_mb ?: self::DEFAULT_MAX_TOTAL_MB);
+                $sizePruned = $this->rotateOldBackups((int) ($setting->backup_keep_count ?: 30), $maxMb);
             }
 
             $message = $automatic ? 'Backup otomatis SQL berhasil.' : 'Backup manual berhasil ('.strtoupper(implode('+', $selectedFormats)).').';
+            if ($sizePruned) {
+                $message .= ' Sebagian backup lama dihapus karena batas ukuran folder backup terlampaui.';
+            }
             $finishedAt = now();
 
             $shutdownState->completed = true;
             $shutdownState->reserve = '';
 
             if ($log !== null) {
-                $log->update([
+                $updatePayload = [
                     'status' => 'success',
                     'message' => $message,
                     'finished_at' => $finishedAt,
-                ]);
+                ];
+                if (Schema::hasColumn('backup_logs', 'size_bytes')) {
+                    $updatePayload['size_bytes'] = $sizeBytes;
+                }
+                $log->update($updatePayload);
             }
 
-            $setting->update([
+            $settingPayload = [
                 'last_backup_at' => $finishedAt,
                 'last_backup_status' => 'success',
                 'last_backup_message' => $message,
-            ]);
+            ];
+            if ($sizePruned && Schema::hasColumn('settings', 'backup_last_size_pruned_at')) {
+                $settingPayload['backup_last_size_pruned_at'] = $finishedAt;
+            }
+            $setting->update($settingPayload);
 
             ActivityLog::record('backup', $message." Folder: {$folderName}");
 
@@ -122,10 +162,16 @@ class BackupService
                 'csv_zip' => $csvZipPath,
                 'extra_copied' => $extraCopied,
                 'log_id' => $log?->id,
+                'size_bytes' => $sizeBytes,
+                'size_pruned' => $sizePruned,
             ];
         } catch (\Throwable $e) {
             $shutdownState->completed = true;
             $shutdownState->reserve = '';
+
+            if (File::isDirectory($dir) && count(File::files($dir)) === 0) {
+                File::deleteDirectory($dir);
+            }
 
             $this->markBackupFailed($log?->id, $setting->id, $e->getMessage());
 
@@ -146,65 +192,130 @@ class BackupService
 
         $connection = config('database.default');
         $dbConfig = config("database.connections.{$connection}");
+        $useGzip = str_ends_with(strtolower($targetPath), '.gz');
 
         if (($dbConfig['driver'] ?? '') === 'sqlite') {
-            return $this->exportSqliteStreaming($connection, $dbConfig, $targetPath);
+            return $this->exportSqliteStreaming($connection, $dbConfig, $targetPath, $useGzip);
         }
 
-        $mysqldump = (string) config('backup.mysqldump_path', 'mysqldump');
+        if (! $this->isProcOpenAvailable()) {
+            throw new \RuntimeException('proc_open tidak tersedia sehingga backup SQL gagal. Sementara lakukan backup lewat cPanel atau phpMyAdmin.');
+        }
+
+        $mysqldump = self::resolveBinary((string) config('backup.mysqldump_path', 'mysqldump'), 'mysqldump');
+        if ($mysqldump === null) {
+            throw new \RuntimeException('Binary mysqldump tidak ditemukan sehingga backup SQL gagal. Sementara lakukan backup lewat cPanel atau phpMyAdmin.');
+        }
+
+        $defaultsFile = $this->createMysqlDefaultsFile($dbConfig);
         $args = [
             $mysqldump,
+            "--defaults-extra-file={$defaultsFile}",
             '--single-transaction',
-            '--routines',
-            '--triggers',
-            '-h', (string) ($dbConfig['host'] ?? '127.0.0.1'),
-            '-P', (string) ($dbConfig['port'] ?? 3306),
-            '-u', (string) ($dbConfig['username'] ?? 'root'),
+            '--quick',
+            '--skip-lock-tables',
+            '--no-tablespaces',
+            '--default-character-set=utf8mb4',
+            (string) $dbConfig['database'],
         ];
 
-        $password = (string) ($dbConfig['password'] ?? '');
-        $env = $password !== '' ? ['MYSQL_PWD' => $password] : [];
-        $args[] = (string) $dbConfig['database'];
-
-        $handle = fopen($targetPath, 'wb');
-        if ($handle === false) {
+        $outHandle = $useGzip ? @gzopen($targetPath, 'wb6') : @fopen($targetPath, 'wb');
+        if ($outHandle === false) {
+            @unlink($defaultsFile);
             throw new \RuntimeException("Gagal membuat file backup SQL: {$targetPath}");
         }
 
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $process = @proc_open($args, $descriptors, $pipes);
+        if (! is_resource($process)) {
+            $useGzip ? gzclose($outHandle) : fclose($outHandle);
+            @unlink($targetPath);
+            @unlink($defaultsFile);
+
+            throw new \RuntimeException('Gagal menjalankan proses mysqldump. Sementara lakukan backup lewat cPanel atau phpMyAdmin.');
+        }
+
+        fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
         $errorOutput = '';
-        $process = new Process($args, null, $env);
-        $process->setTimeout(900);
+        $exitCode = -1;
 
         try {
-            $process->run(function (string $type, string $buffer) use ($handle, &$errorOutput, $process): void {
-                if ($type === Process::OUT) {
-                    if (fwrite($handle, $buffer) === false) {
-                        throw new \RuntimeException('Gagal menulis data backup SQL ke disk.');
-                    }
-                    $process->clearOutput();
-                } else {
-                    if (strlen($errorOutput) < 8192) {
-                        $errorOutput .= $buffer;
-                    }
-                    $process->clearErrorOutput();
+            $openPipes = [1 => $pipes[1], 2 => $pipes[2]];
+            while ($openPipes !== []) {
+                $read = array_values($openPipes);
+                $write = null;
+                $except = null;
+                $changed = @stream_select($read, $write, $except, 1);
+
+                if ($changed === false) {
+                    continue;
                 }
-            });
+
+                foreach ($read as $pipe) {
+                    $chunk = fread($pipe, self::STREAM_CHUNK_BYTES);
+                    if ($chunk === '' || $chunk === false) {
+                        if (feof($pipe)) {
+                            $pipeKey = array_search($pipe, $openPipes, true);
+                            if ($pipeKey !== false) {
+                                unset($openPipes[$pipeKey]);
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    if ($pipe === $pipes[1]) {
+                        $written = $useGzip ? gzwrite($outHandle, $chunk) : fwrite($outHandle, $chunk);
+                        if ($written === false || $written === 0) {
+                            throw new \RuntimeException('Gagal menulis data backup SQL ke disk.');
+                        }
+                    } elseif (strlen($errorOutput) < 8192) {
+                        $errorOutput .= substr($chunk, 0, 8192 - strlen($errorOutput));
+                    }
+                }
+            }
+
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exitCode = proc_close($process);
+            $process = null;
+            $useGzip ? gzclose($outHandle) : fclose($outHandle);
+            $outHandle = null;
+
+            if ($exitCode !== 0) {
+                throw new \RuntimeException('mysqldump gagal: '.trim($errorOutput).' Sementara lakukan backup lewat cPanel atau phpMyAdmin.');
+            }
+
+            @chmod($targetPath, 0600);
+            $this->verifySqlBackupFile($targetPath, $useGzip);
+
+            return $targetPath;
         } catch (\Throwable $e) {
-            fclose($handle);
+            if (is_resource($outHandle)) {
+                $useGzip ? gzclose($outHandle) : fclose($outHandle);
+            }
+            if (is_resource($pipes[1] ?? null)) {
+                fclose($pipes[1]);
+            }
+            if (is_resource($pipes[2] ?? null)) {
+                fclose($pipes[2]);
+            }
+            if (is_resource($process)) {
+                proc_close($process);
+            }
             @unlink($targetPath);
 
             throw $e;
+        } finally {
+            @unlink($defaultsFile);
         }
-
-        fclose($handle);
-
-        if (! $process->isSuccessful()) {
-            @unlink($targetPath);
-
-            throw new \RuntimeException('mysqldump gagal: '.trim($errorOutput));
-        }
-
-        return $targetPath;
     }
 
     /**
@@ -221,11 +332,17 @@ class BackupService
             throw new \RuntimeException('File SQL restore kosong.');
         }
 
+        $isGzip = str_ends_with(strtolower($sqlPath), '.gz');
         $head = (string) file_get_contents($sqlPath, false, null, 0, 512);
-        if (str_starts_with($head, "PK\x03\x04") || str_starts_with($head, '%PDF') || str_contains($head, "\0")) {
+        if ($isGzip) {
+            if (! str_starts_with($head, "\x1f\x8b")) {
+                throw new \RuntimeException('Format file bukan arsip gzip (.sql.gz) yang valid.');
+            }
+        } elseif (str_starts_with($head, "PK\x03\x04") || str_starts_with($head, '%PDF') || str_starts_with($head, "\x1f\x8b") || str_contains($head, "\0")) {
             throw new \RuntimeException('Format file bukan SQL teks yang valid.');
         }
 
+        // Batalkan restore jika backup pengaman pra-restore gagal.
         $preBackup = $this->run(false, rotate: false, formats: ['sql'], logType: 'pre_restore');
 
         $connection = config('database.default');
@@ -247,7 +364,7 @@ class BackupService
                     }
                 }
 
-                $this->streamSqlIntoPdo($pdo, $sqlPath);
+                $this->streamSqlIntoPdo($pdo, $sqlPath, $isGzip);
             } catch (\Throwable $e) {
                 if ($pdo->inTransaction()) {
                     $pdo->rollBack();
@@ -258,35 +375,110 @@ class BackupService
                 $pdo->exec('PRAGMA foreign_keys = ON;');
             }
         } else {
+            if (! $this->isProcOpenAvailable()) {
+                throw new \RuntimeException('proc_open tidak tersedia sehingga restore MySQL tidak dapat dijalankan.');
+            }
+
             $mysql = $this->resolveMysqlClientBinary();
+            if ($mysql === null) {
+                throw new \RuntimeException('Klien mysql tidak ditemukan untuk menjalankan restore.');
+            }
+
+            $defaultsFile = $this->createMysqlDefaultsFile($dbConfig);
             $args = [
                 $mysql,
-                '-h', (string) ($dbConfig['host'] ?? '127.0.0.1'),
-                '-P', (string) ($dbConfig['port'] ?? 3306),
-                '-u', (string) ($dbConfig['username'] ?? 'root'),
+                "--defaults-extra-file={$defaultsFile}",
                 '--default-character-set=utf8mb4',
                 (string) $dbConfig['database'],
             ];
 
-            $password = (string) ($dbConfig['password'] ?? '');
-            $env = $password !== '' ? ['MYSQL_PWD' => $password] : [];
-
-            $handle = fopen($sqlPath, 'rb');
-            if ($handle === false) {
+            $inHandle = $isGzip ? @gzopen($sqlPath, 'rb') : @fopen($sqlPath, 'rb');
+            if ($inHandle === false) {
+                @unlink($defaultsFile);
                 throw new \RuntimeException('Gagal membuka file SQL untuk restore.');
             }
 
-            try {
-                $process = new Process($args, null, $env);
-                $process->setTimeout(1800);
-                $process->setInput($handle);
-                $process->run();
+            $descriptors = [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ];
 
-                if (! $process->isSuccessful()) {
-                    throw new \RuntimeException('Restore MySQL gagal: '.trim($process->getErrorOutput() ?: $process->getOutput()));
+            $process = @proc_open($args, $descriptors, $pipes);
+            if (! is_resource($process)) {
+                $isGzip ? gzclose($inHandle) : fclose($inHandle);
+                @unlink($defaultsFile);
+
+                throw new \RuntimeException('Gagal menjalankan proses klien mysql.');
+            }
+
+            stream_set_blocking($pipes[1], false);
+            stream_set_blocking($pipes[2], false);
+            $stdout = '';
+            $stderr = '';
+
+            try {
+                while (true) {
+                    $eof = $isGzip ? gzeof($inHandle) : feof($inHandle);
+                    if ($eof) {
+                        break;
+                    }
+
+                    $chunk = $isGzip ? gzread($inHandle, self::STREAM_CHUNK_BYTES) : fread($inHandle, self::STREAM_CHUNK_BYTES);
+                    if ($chunk === '' || $chunk === false) {
+                        break;
+                    }
+
+                    $offset = 0;
+                    $length = strlen($chunk);
+                    while ($offset < $length) {
+                        $written = @fwrite($pipes[0], substr($chunk, $offset));
+                        if ($written === false || $written === 0) {
+                            break 2;
+                        }
+                        $offset += $written;
+                    }
+
+                    $errChunk = fread($pipes[2], 8192);
+                    if ($errChunk !== false && $errChunk !== '' && strlen($stderr) < 8192) {
+                        $stderr .= substr($errChunk, 0, 8192 - strlen($stderr));
+                    }
+                    fread($pipes[1], 8192);
+                }
+
+                fclose($pipes[0]);
+                $pipes[0] = null;
+
+                stream_set_blocking($pipes[1], true);
+                stream_set_blocking($pipes[2], true);
+                $stdout .= (string) stream_get_contents($pipes[1]);
+                if (strlen($stderr) < 8192) {
+                    $stderr .= substr((string) stream_get_contents($pipes[2]), 0, 8192 - strlen($stderr));
+                }
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                $pipes[1] = null;
+                $pipes[2] = null;
+
+                $exitCode = proc_close($process);
+                $process = null;
+
+                if ($exitCode !== 0) {
+                    throw new \RuntimeException('Restore MySQL gagal: '.trim($stderr !== '' ? $stderr : $stdout));
                 }
             } finally {
-                fclose($handle);
+                if (is_resource($inHandle)) {
+                    $isGzip ? gzclose($inHandle) : fclose($inHandle);
+                }
+                foreach ([0, 1, 2] as $i) {
+                    if (is_resource($pipes[$i] ?? null)) {
+                        fclose($pipes[$i]);
+                    }
+                }
+                if (is_resource($process)) {
+                    proc_close($process);
+                }
+                @unlink($defaultsFile);
             }
         }
 
@@ -323,7 +515,7 @@ class BackupService
             throw new \DomainException(
                 'Ekspor Excel ditolak: total '.number_format($totalRows, 0, ',', '.').' baris melebihi batas '
                 .number_format($maxRows, 0, ',', '.').' baris. '
-                .'Gunakan backup format CSV (.zip) atau SQL (.sql) untuk dataset besar.'
+                .'Gunakan backup format CSV (.zip) atau SQL (.sql.gz) untuk dataset besar.'
             );
         }
 
@@ -352,6 +544,8 @@ class BackupService
         } finally {
             $writer->close();
         }
+
+        @chmod($targetPath, 0600);
 
         return $targetPath;
     }
@@ -400,6 +594,7 @@ class BackupService
             }
 
             $zip->close();
+            @chmod($targetPath, 0600);
         } catch (\Throwable $e) {
             $zip->close();
             @unlink($targetPath);
@@ -422,6 +617,8 @@ class BackupService
      *     message: ?string,
      *     is_stale_running: bool,
      *     needs_catch_up: bool,
+     *     download_overdue: bool,
+     *     size_pruned_at: ?CarbonInterface,
      * }
      */
     public function statusSummary(): array
@@ -432,6 +629,10 @@ class BackupService
         $message = $setting->last_backup_message;
         $isStaleRunning = false;
         $lastSuccessAt = $status === 'success' ? $at : null;
+        $downloadOverdue = false;
+        $sizePrunedAt = Schema::hasColumn('settings', 'backup_last_size_pruned_at')
+            ? $setting->backup_last_size_pruned_at
+            : null;
 
         if (Schema::hasTable('backup_logs')) {
             $latestLog = BackupLog::latest('id')->first();
@@ -452,6 +653,15 @@ class BackupService
 
             if ($latestSqlSuccess !== null) {
                 $lastSuccessAt = $latestSqlSuccess->finished_at ?? $latestSqlSuccess->started_at;
+
+                if (Schema::hasColumn('backup_logs', 'last_downloaded_at')) {
+                    $hasRecentDownload = BackupLog::query()
+                        ->where('status', 'success')
+                        ->where('formats', 'like', '%sql%')
+                        ->where('last_downloaded_at', '>=', now()->subDays(7))
+                        ->exists();
+                    $downloadOverdue = ! $hasRecentDownload;
+                }
             }
         }
 
@@ -470,7 +680,39 @@ class BackupService
             'message' => $message,
             'is_stale_running' => $isStaleRunning,
             'needs_catch_up' => $needsCatchUp,
+            'download_overdue' => $downloadOverdue,
+            'size_pruned_at' => $sizePrunedAt,
         ];
+    }
+
+    public function isAutomaticBackupDue(?CarbonInterface $now = null): bool
+    {
+        if (! Schema::hasTable('settings')) {
+            return false;
+        }
+
+        $current = $now ?? now();
+        $configured = trim((string) (Setting::current()->backup_time ?: '17:30'));
+        if (! preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $configured)) {
+            $configured = '17:30';
+        }
+
+        [$hour, $minute] = array_map('intval', explode(':', $configured));
+        $scheduledAt = $current->copy()->setTime($hour, $minute, 0);
+
+        if ($current->lt($scheduledAt)) {
+            return false;
+        }
+
+        if (Schema::hasTable('backup_logs')) {
+            return ! BackupLog::query()
+                ->where('type', 'automatic')
+                ->where('status', 'success')
+                ->where('started_at', '>=', $scheduledAt)
+                ->exists();
+        }
+
+        return true;
     }
 
     protected function ensureEnoughDiskSpace(string $directory, int $requiredBytes): void
@@ -496,6 +738,104 @@ class BackupService
         return @disk_free_space($directory);
     }
 
+    protected function isProcOpenAvailable(): bool
+    {
+        $simulated = config('diagnostics.simulate_proc_open');
+        if (is_bool($simulated)) {
+            return $simulated;
+        }
+
+        if (! function_exists('proc_open')) {
+            return false;
+        }
+
+        $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+
+        return ! in_array('proc_open', $disabled, true);
+    }
+
+    /**
+     * @param  array<string, mixed>  $dbConfig
+     */
+    private function createMysqlDefaultsFile(array $dbConfig): string
+    {
+        $tmpFile = tempnam(sys_get_temp_dir(), 'ceyuli_mycnf_');
+        if ($tmpFile === false) {
+            throw new \RuntimeException('Gagal membuat file konfigurasi kredensial sementara.');
+        }
+
+        @chmod($tmpFile, 0600);
+
+        $lines = ['[client]'];
+        if (! empty($dbConfig['unix_socket'])) {
+            $lines[] = 'socket='.$this->escapeMyCnfValue((string) $dbConfig['unix_socket']);
+        } else {
+            $lines[] = 'host='.$this->escapeMyCnfValue((string) ($dbConfig['host'] ?? '127.0.0.1'));
+            $lines[] = 'port='.(int) ($dbConfig['port'] ?? 3306);
+        }
+        $lines[] = 'user='.$this->escapeMyCnfValue((string) ($dbConfig['username'] ?? 'root'));
+
+        $password = (string) ($dbConfig['password'] ?? '');
+        if ($password !== '') {
+            $lines[] = 'password='.$this->escapeMyCnfValue($password);
+        }
+
+        if (file_put_contents($tmpFile, implode("\n", $lines)."\n") === false) {
+            @unlink($tmpFile);
+            throw new \RuntimeException('Gagal menulis file konfigurasi kredensial sementara.');
+        }
+
+        return $tmpFile;
+    }
+
+    private function escapeMyCnfValue(string $value): string
+    {
+        if (str_contains($value, "\n") || str_contains($value, "\r")) {
+            throw new \RuntimeException('Kredensial database mengandung karakter baris baru yang tidak valid.');
+        }
+
+        return '"'.str_replace(['\\', '"'], ['\\\\', '\\"'], $value).'"';
+    }
+
+    private function verifySqlBackupFile(string $targetPath, bool $isGzip): void
+    {
+        if (! is_file($targetPath) || filesize($targetPath) === 0) {
+            throw new \RuntimeException('File hasil backup kosong atau tidak ditemukan.');
+        }
+
+        $handle = $isGzip ? @gzopen($targetPath, 'rb') : @fopen($targetPath, 'rb');
+        if ($handle === false) {
+            throw new \RuntimeException('File backup tidak dapat dibuka untuk verifikasi.');
+        }
+
+        $tail = '';
+        $totalBytes = 0;
+
+        try {
+            while (true) {
+                $chunk = $isGzip ? gzread($handle, self::STREAM_CHUNK_BYTES) : fread($handle, self::STREAM_CHUNK_BYTES);
+                if ($chunk === false) {
+                    throw new \RuntimeException('File backup terpotong atau rusak saat diverifikasi.');
+                }
+                if ($chunk === '') {
+                    break;
+                }
+                $totalBytes += strlen($chunk);
+                $tail = substr($tail.$chunk, -4096);
+            }
+
+            if ($isGzip && ! gzeof($handle)) {
+                throw new \RuntimeException('Verifikasi gzip gagal: akhir arsip tidak valid.');
+            }
+        } finally {
+            $isGzip ? gzclose($handle) : fclose($handle);
+        }
+
+        if ($totalBytes === 0 || ! str_contains($tail, 'Dump completed')) {
+            throw new \RuntimeException('Verifikasi backup SQL gagal: penanda selesai "Dump completed" tidak ditemukan.');
+        }
+    }
+
     private function estimateSqlBackupBytes(): int
     {
         $connection = config('database.default');
@@ -516,7 +856,7 @@ class BackupService
                 ->selectRaw('COALESCE(SUM(data_length + index_length), 0) as total_bytes')
                 ->value('total_bytes');
 
-            return max($minimum, (int) ceil($bytes * 1.1));
+            return max($minimum, (int) ceil($bytes * 0.5));
         } catch (\Throwable) {
             return $minimum;
         }
@@ -525,21 +865,28 @@ class BackupService
     /**
      * @param  array<string, mixed>  $dbConfig
      */
-    private function exportSqliteStreaming(string $connection, array $dbConfig, string $targetPath): string
+    private function exportSqliteStreaming(string $connection, array $dbConfig, string $targetPath, bool $useGzip): string
     {
         $dbPath = (string) ($dbConfig['database'] ?? '');
         $pdo = $dbPath === ':memory:'
             ? DB::connection($connection)->getPdo()
             : new \PDO('sqlite:'.$dbPath);
 
-        $handle = fopen($targetPath, 'wb');
+        $handle = $useGzip ? @gzopen($targetPath, 'wb6') : @fopen($targetPath, 'wb');
         if ($handle === false) {
             throw new \RuntimeException("Gagal membuat file backup SQLite: {$targetPath}");
         }
 
+        $write = static function (string $text) use ($handle, $useGzip): void {
+            $res = $useGzip ? gzwrite($handle, $text) : fwrite($handle, $text);
+            if ($res === false) {
+                throw new \RuntimeException('Gagal menulis file backup SQLite.');
+            }
+        };
+
         try {
-            fwrite($handle, '-- SQLite Backup '.now()->toDateTimeString()."\n");
-            fwrite($handle, "PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n");
+            $write('-- SQLite Backup '.now()->toDateTimeString()."\n");
+            $write("PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n");
 
             if ($dbPath === ':memory:' || File::exists($dbPath)) {
                 $tables = $pdo->query("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY name")
@@ -548,40 +895,42 @@ class BackupService
                 foreach ($tables as $tableInfo) {
                     $table = (string) $tableInfo['name'];
                     $quotedTable = '"'.str_replace('"', '""', $table).'"';
-                    fwrite($handle, "DROP TABLE IF EXISTS {$quotedTable};\n");
-                    fwrite($handle, $tableInfo['sql'].";\n");
+                    $write("DROP TABLE IF EXISTS {$quotedTable};\n");
+                    $write($tableInfo['sql'].";\n");
 
                     $stmt = $pdo->query("SELECT * FROM {$quotedTable}");
                     while (($row = $stmt->fetch(\PDO::FETCH_ASSOC)) !== false) {
                         $cols = implode(', ', array_map(fn (string $c): string => '"'.str_replace('"', '""', $c).'"', array_keys($row)));
                         $vals = implode(', ', array_map(fn (mixed $v): string => $this->formatSqliteValue($pdo, $v), array_values($row)));
-                        fwrite($handle, "INSERT INTO {$quotedTable} ({$cols}) VALUES ({$vals});\n");
+                        $write("INSERT INTO {$quotedTable} ({$cols}) VALUES ({$vals});\n");
                     }
                 }
 
                 $extras = $pdo->query("SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger', 'view') AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY type, name")
                     ->fetchAll(\PDO::FETCH_COLUMN);
                 foreach ($extras as $extraSql) {
-                    fwrite($handle, $extraSql.";\n");
+                    $write($extraSql.";\n");
                 }
             }
 
-            fwrite($handle, "COMMIT;\nPRAGMA foreign_keys=ON;\n");
+            $write("COMMIT;\nPRAGMA foreign_keys=ON;\n-- Dump completed on ".now()->toDateTimeString()."\n");
         } catch (\Throwable $e) {
-            fclose($handle);
+            $useGzip ? gzclose($handle) : fclose($handle);
             @unlink($targetPath);
 
             throw $e;
         }
 
-        fclose($handle);
+        $useGzip ? gzclose($handle) : fclose($handle);
+        @chmod($targetPath, 0600);
+        $this->verifySqlBackupFile($targetPath, $useGzip);
 
         return $targetPath;
     }
 
-    private function streamSqlIntoPdo(\PDO $pdo, string $sqlPath): void
+    private function streamSqlIntoPdo(\PDO $pdo, string $sqlPath, bool $isGzip): void
     {
-        $handle = fopen($sqlPath, 'rb');
+        $handle = $isGzip ? @gzopen($sqlPath, 'rb') : @fopen($sqlPath, 'rb');
         if ($handle === false) {
             throw new \RuntimeException('Gagal membuka file SQL untuk restore.');
         }
@@ -590,7 +939,12 @@ class BackupService
         $inSingleQuote = false;
 
         try {
-            while (($line = fgets($handle)) !== false) {
+            while (true) {
+                $line = $isGzip ? gzgets($handle) : fgets($handle);
+                if ($line === false) {
+                    break;
+                }
+
                 $trimmed = trim($line);
                 if (! $inSingleQuote && ($trimmed === '' || str_starts_with($trimmed, '--'))) {
                     continue;
@@ -619,7 +973,7 @@ class BackupService
                 $pdo->exec($buffer);
             }
         } finally {
-            fclose($handle);
+            $isGzip ? gzclose($handle) : fclose($handle);
         }
     }
 
@@ -731,22 +1085,24 @@ class BackupService
         return null;
     }
 
-    private function resolveMysqlClientBinary(): string
+    private function resolveMysqlClientBinary(): ?string
     {
         $configured = trim((string) config('backup.mysql_path', ''));
         if ($configured !== '') {
-            return $configured;
+            return self::resolveBinary($configured, 'mysql');
         }
 
-        $mysqldump = trim((string) config('backup.mysqldump_path', 'mysqldump'));
-        if (str_contains($mysqldump, DIRECTORY_SEPARATOR) || str_contains($mysqldump, '/')) {
+        $mysqldump = self::resolveBinary((string) config('backup.mysqldump_path', 'mysqldump'), 'mysqldump');
+        if ($mysqldump !== null) {
             $dir = dirname($mysqldump);
             $ext = str_ends_with(strtolower($mysqldump), '.exe') ? '.exe' : '';
-
-            return $dir.DIRECTORY_SEPARATOR.'mysql'.$ext;
+            $sibling = $dir.DIRECTORY_SEPARATOR.'mysql'.$ext;
+            if (is_file($sibling) && is_executable($sibling)) {
+                return $sibling;
+            }
         }
 
-        return 'mysql';
+        return self::resolveBinary('mysql', 'mysql');
     }
 
     /**
@@ -803,12 +1159,22 @@ class BackupService
             ],
             'Faktur' => [
                 'table' => 'invoices',
-                'headers' => ['Nomor', 'Tanggal', 'Pelanggan', 'Cara Bayar', 'Jatuh Tempo', 'DPP', 'PPN', 'Total', 'Terbayar', 'Status Bayar', 'Status'],
-                'columns' => ['id', 'number', 'date', 'customer_name', 'payment_type', 'due_date', 'dpp', 'ppn_amount', 'total', 'paid_amount', 'payment_status', 'status'],
+                'headers' => ['ID', 'Nomor', 'Tanggal', 'Pelanggan', 'Cara Bayar', 'Jatuh Tempo', 'Subtotal', 'Tipe Diskon', 'Nilai Diskon', 'Nominal Diskon', 'DPP', 'PPN', 'Total', 'Terbayar', 'Status Bayar', 'Status'],
+                'columns' => ['id', 'number', 'date', 'customer_name', 'payment_type', 'due_date', 'sub_total', 'discount_type', 'discount_value', 'discount_amount', 'dpp', 'ppn_amount', 'total', 'paid_amount', 'payment_status', 'status'],
                 'map' => fn (object $inv): array => [
-                    $inv->number, $this->dateOnly($inv->date), $inv->customer_name, $inv->payment_type,
-                    $this->dateOnly($inv->due_date), (int) $inv->dpp, (int) $inv->ppn_amount, (int) $inv->total,
+                    (int) $inv->id, $inv->number, $this->dateOnly($inv->date), $inv->customer_name, $inv->payment_type,
+                    $this->dateOnly($inv->due_date), (int) $inv->sub_total, $inv->discount_type, (int) $inv->discount_value,
+                    (int) $inv->discount_amount, (int) $inv->dpp, (int) $inv->ppn_amount, (int) $inv->total,
                     (int) $inv->paid_amount, $inv->payment_status, $inv->status,
+                ],
+            ],
+            'Item_Faktur' => [
+                'table' => 'invoice_items',
+                'headers' => ['ID', 'Faktur ID', 'Item ID', 'Kode', 'Nama', 'Satuan', 'Qty', 'Harga Satuan', 'Harga Modal Snapshot', 'Subtotal'],
+                'columns' => ['id', 'invoice_id', 'item_id', 'item_code', 'item_name', 'unit', 'quantity', 'unit_price', 'cost_price_snapshot', 'sub_total'],
+                'map' => fn (object $line): array => [
+                    (int) $line->id, (int) $line->invoice_id, (int) $line->item_id, $line->item_code, $line->item_name,
+                    $line->unit, (float) $line->quantity, (int) $line->unit_price, (int) $line->cost_price_snapshot, (int) $line->sub_total,
                 ],
             ],
             'Pembayaran' => [
@@ -822,17 +1188,26 @@ class BackupService
             ],
             'Surat_Jalan' => [
                 'table' => 'delivery_notes',
-                'headers' => ['Nomor', 'Tanggal', 'Pelanggan', 'Referensi', 'Sopir', 'No Kendaraan', 'Status'],
+                'headers' => ['ID', 'Nomor', 'Tanggal', 'Pelanggan', 'Referensi', 'Sopir', 'No Kendaraan', 'Status'],
                 'columns' => ['id', 'number', 'date', 'customer_name', 'reference_no', 'driver_name', 'vehicle_number', 'status'],
                 'map' => fn (object $dn): array => [
-                    $dn->number, $this->dateOnly($dn->date), $dn->customer_name, $dn->reference_no,
+                    (int) $dn->id, $dn->number, $this->dateOnly($dn->date), $dn->customer_name, $dn->reference_no,
                     $dn->driver_name, $dn->vehicle_number, $dn->status,
+                ],
+            ],
+            'Item_Surat_Jalan' => [
+                'table' => 'delivery_note_items',
+                'headers' => ['ID', 'Surat Jalan ID', 'Item ID', 'Kode', 'Nama', 'Satuan', 'Qty'],
+                'columns' => ['id', 'delivery_note_id', 'item_id', 'item_code', 'item_name', 'unit', 'quantity'],
+                'map' => fn (object $line): array => [
+                    (int) $line->id, (int) $line->delivery_note_id, (int) $line->item_id, $line->item_code, $line->item_name,
+                    $line->unit, (float) $line->quantity,
                 ],
             ],
             'Penawaran' => [
                 'table' => 'quotations',
-                'headers' => ['Nomor', 'Tanggal', 'Berlaku', 'Pelanggan', 'Total', 'Status'],
-                'columns' => ['id', 'number', 'date', 'valid_until', 'customer_name', 'total', 'status'],
+                'headers' => ['ID', 'Nomor', 'Tanggal', 'Berlaku', 'Pelanggan', 'Subtotal', 'Tipe Diskon', 'Nilai Diskon', 'Nominal Diskon', 'DPP', 'PPN', 'Total', 'Status'],
+                'columns' => ['id', 'number', 'date', 'valid_until', 'customer_name', 'sub_total', 'discount_type', 'discount_value', 'discount_amount', 'dpp', 'ppn_amount', 'total', 'status'],
                 'map' => function (object $q) use ($today): array {
                     $validUntil = $this->dateOnly($q->valid_until);
                     $effectiveStatus = in_array($q->status, ['terbit', 'disetujui'], true) && $validUntil !== null && $validUntil < $today
@@ -840,17 +1215,43 @@ class BackupService
                         : $q->status;
 
                     return [
-                        $q->number, $this->dateOnly($q->date), $validUntil,
-                        $q->customer_name, (int) $q->total, $effectiveStatus,
+                        (int) $q->id, $q->number, $this->dateOnly($q->date), $validUntil, $q->customer_name,
+                        (int) $q->sub_total, $q->discount_type, (int) $q->discount_value, (int) $q->discount_amount,
+                        (int) $q->dpp, (int) $q->ppn_amount, (int) $q->total, $effectiveStatus,
                     ];
                 },
             ],
+            'Item_Penawaran' => [
+                'table' => 'quotation_items',
+                'headers' => ['ID', 'Penawaran ID', 'Item ID', 'Kode', 'Nama', 'Satuan', 'Qty', 'Harga Satuan', 'Subtotal'],
+                'columns' => ['id', 'quotation_id', 'item_id', 'item_code', 'item_name', 'unit', 'quantity', 'unit_price', 'sub_total'],
+                'map' => fn (object $line): array => [
+                    (int) $line->id, (int) $line->quotation_id, (int) $line->item_id, $line->item_code, $line->item_name,
+                    $line->unit, (float) $line->quantity, (int) $line->unit_price, (int) $line->sub_total,
+                ],
+            ],
             'Stok_Masuk' => [
                 'table' => 'stock_ins',
-                'headers' => ['Nomor', 'Tanggal', 'Supplier ID', 'No Nota', 'Status'],
+                'headers' => ['ID', 'Nomor', 'Tanggal', 'Supplier ID', 'No Nota', 'Status'],
                 'columns' => ['id', 'number', 'date', 'supplier_id', 'supplier_invoice_no', 'status'],
                 'map' => fn (object $si): array => [
-                    $si->number, $this->dateOnly($si->date), (int) $si->supplier_id, $si->supplier_invoice_no, $si->status,
+                    (int) $si->id, $si->number, $this->dateOnly($si->date), (int) $si->supplier_id, $si->supplier_invoice_no, $si->status,
+                ],
+            ],
+            'Item_Stok_Masuk' => [
+                'table' => 'stock_in_items',
+                'headers' => ['ID', 'Stok Masuk ID', 'Item ID', 'Qty', 'Harga Modal'],
+                'columns' => ['id', 'stock_in_id', 'item_id', 'quantity', 'cost_price'],
+                'map' => fn (object $line): array => [
+                    (int) $line->id, (int) $line->stock_in_id, (int) $line->item_id, (float) $line->quantity, (int) $line->cost_price,
+                ],
+            ],
+            'Penyesuaian_Stok' => [
+                'table' => 'stock_adjustments',
+                'headers' => ['ID', 'Tanggal', 'Item ID', 'Qty', 'Alasan', 'Catatan'],
+                'columns' => ['id', 'date', 'item_id', 'quantity', 'reason', 'notes'],
+                'map' => fn (object $adj): array => [
+                    (int) $adj->id, $this->dateOnly($adj->date), (int) $adj->item_id, (float) $adj->quantity, $adj->reason, $adj->notes,
                 ],
             ],
             'Kartu_Stok' => [
@@ -947,18 +1348,59 @@ class BackupService
         }
     }
 
-    private function rotateOldBackups(int $keepCount): void
+    public function rotateOldBackups(int $keepCount, int $maxTotalMb = self::DEFAULT_MAX_TOTAL_MB): bool
     {
-        if ($keepCount <= 0 || ! File::isDirectory($this->backupRoot())) {
-            return;
+        if (! File::isDirectory($this->backupRoot())) {
+            return false;
         }
 
+        $effectiveKeep = max(self::MIN_KEEP_BACKUPS, $keepCount);
         $dirs = collect(File::directories($this->backupRoot()))
             ->sortDesc()
             ->values();
 
-        foreach ($dirs->slice($keepCount) as $oldDir) {
+        foreach ($dirs->slice($effectiveKeep) as $oldDir) {
             File::deleteDirectory($oldDir);
         }
+
+        $remaining = $dirs->take($effectiveKeep)->values();
+        $sizePruned = false;
+        if ($maxTotalMb > 0) {
+            $maxBytes = $maxTotalMb * 1024 * 1024;
+            $sizes = [];
+            $totalBytes = 0;
+
+            foreach ($remaining as $dir) {
+                $size = $this->directorySizeBytes($dir);
+                $sizes[$dir] = $size;
+                $totalBytes += $size;
+            }
+
+            while ($remaining->count() > self::MIN_KEEP_BACKUPS && $totalBytes > $maxBytes) {
+                $oldest = $remaining->pop();
+                if ($oldest === null) {
+                    break;
+                }
+                File::deleteDirectory($oldest);
+                $totalBytes -= $sizes[$oldest] ?? 0;
+                $sizePruned = true;
+            }
+        }
+
+        return $sizePruned;
+    }
+
+    private function directorySizeBytes(string $dir): int
+    {
+        if (! File::isDirectory($dir)) {
+            return 0;
+        }
+
+        $bytes = 0;
+        foreach (File::allFiles($dir) as $file) {
+            $bytes += $file->getSize();
+        }
+
+        return $bytes;
     }
 }

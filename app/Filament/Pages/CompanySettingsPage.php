@@ -126,7 +126,7 @@ class CompanySettingsPage extends Page
                         ]),
                     ]),
                 Section::make('Pengaturan Backup Otomatis')
-                    ->columns(3)
+                    ->columns(2)
                     ->schema([
                         TextInput::make('backup_time')
                             ->label('Jam Backup (HH:MM)')
@@ -136,7 +136,19 @@ class CompanySettingsPage extends Page
                                 'regex' => 'Jam backup harus berformat HH:MM yang valid (00:00 sampai 23:59).',
                             ])
                             ->required(),
-                        TextInput::make('backup_keep_count')->label('Jumlah Backup Disimpan')->numeric()->minValue(1)->required(),
+                        TextInput::make('backup_keep_count')
+                            ->label('Jumlah Backup Disimpan')
+                            ->helperText('Minimal 3 backup terbaru selalu dipertahankan.')
+                            ->numeric()
+                            ->minValue(3)
+                            ->required(),
+                        TextInput::make('backup_max_total_mb')
+                            ->label('Batas Total Ukuran Folder Backup (MB)')
+                            ->helperText('Default 300 MB. Jika terlampaui, backup terlama dihapus (tetap menyisakan minimal 3 backup terbaru).')
+                            ->numeric()
+                            ->minValue(10)
+                            ->default(300)
+                            ->required(),
                         TextInput::make('backup_extra_path')
                             ->label('Folder Salinan Tambahan (opsional)')
                             ->helperText('Catatan: folder ini tetap berada di akun hosting yang sama sehingga BUKAN pengganti salinan di luar hosting. Tetap unduh backup ke perangkat/penyimpanan lain.')

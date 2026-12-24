@@ -8,15 +8,24 @@ use Illuminate\Console\Command;
 class BackupRunCommand extends Command
 {
     protected $signature = 'backup:run
+        {--if-due : Jalankan backup otomatis hanya jika sudah melewati jam backup hari ini dan belum sukses}
         {--manual : Tandai sebagai backup manual}
         {--csv : Sertakan backup CSV (.zip) (hanya manual)}
         {--excel : Sertakan backup Excel (.xlsx) (hanya manual, maks 200.000 baris)}';
 
-    protected $description = 'Jalankan backup database (otomatis harian hanya SQL; CSV/Excel hanya manual)';
+    protected $description = 'Jalankan backup database (otomatis harian hanya SQL terkompresi .sql.gz; CSV/Excel hanya manual)';
 
     public function handle(BackupService $backupService): int
     {
         $manual = (bool) $this->option('manual');
+        $ifDue = (bool) $this->option('if-due');
+
+        if ($ifDue && ! $manual && ! $backupService->isAutomaticBackupDue()) {
+            $this->info('Backup otomatis belum jatuh tempo atau sudah berhasil hari ini.');
+
+            return self::SUCCESS;
+        }
+
         $formats = ['sql'];
 
         if ($manual) {
