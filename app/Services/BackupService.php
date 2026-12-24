@@ -342,12 +342,16 @@ class BackupService
             throw new \RuntimeException('Format file bukan SQL teks yang valid.');
         }
 
-        // Batalkan restore jika backup pengaman pra-restore gagal.
-        $preBackup = $this->run(false, rotate: false, formats: ['sql'], logType: 'pre_restore');
-
         $connection = config('database.default');
         $dbConfig = config("database.connections.{$connection}");
         $driver = (string) ($dbConfig['driver'] ?? '');
+
+        // Buat backup pengaman jika database berisi tabel; batalkan restore jika gagal.
+        $preBackupFolder = '';
+        if ($this->databaseHasTables($connection, $dbConfig)) {
+            $preBackup = $this->run(false, rotate: false, formats: ['sql'], logType: 'pre_restore');
+            $preBackupFolder = basename($preBackup['folder']);
+        }
 
         if ($driver === 'sqlite') {
             $pdo = DB::connection($connection)->getPdo();
@@ -492,13 +496,14 @@ class BackupService
 
         try {
             if (Schema::hasTable('activity_logs')) {
-                ActivityLog::record('restore', 'Restore database dari '.basename($sqlPath).' (backup pengaman: '.basename($preBackup['folder']).')');
+                $backupNote = $preBackupFolder !== '' ? " (backup pengaman: {$preBackupFolder})" : ' (database tujuan kosong, tanpa backup pengaman)';
+                ActivityLog::record('restore', 'Restore database dari '.basename($sqlPath).$backupNote);
             }
         } catch (\Throwable) {
             // Jangan gagalkan restore jika tabel log dari snapshot lama belum ada atau user berbeda
         }
 
-        return ['pre_backup_folder' => basename($preBackup['folder'])];
+        return ['pre_backup_folder' => $preBackupFolder];
     }
 
     public function exportExcel(string $targetPath): string
@@ -834,6 +839,20 @@ class BackupService
         if ($totalBytes === 0 || ! str_contains($tail, 'Dump completed')) {
             throw new \RuntimeException('Verifikasi backup SQL gagal: penanda selesai "Dump completed" tidak ditemukan.');
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $dbConfig
+     */
+    private function databaseHasTables(string $connection, array $dbConfig): bool
+    {
+        if (($dbConfig['driver'] ?? '') === 'sqlite') {
+            $rows = DB::connection($connection)->select("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1");
+
+            return $rows !== [];
+        }
+
+        return DB::connection($connection)->select('SHOW TABLES') !== [];
     }
 
     private function estimateSqlBackupBytes(): int

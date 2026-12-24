@@ -288,6 +288,30 @@ PHP;
         }
     }
 
+    public function test_restore_aborts_when_pre_restore_backup_fails(): void
+    {
+        $item = Item::create(['code' => 'KEEP-01', 'name' => 'Jangan Hilang', 'unit' => 'PCS']);
+        $sqlPath = storage_path('app/test_abort_restore.sql');
+        File::put($sqlPath, "DELETE FROM items;\n");
+
+        $failingService = new class extends BackupService
+        {
+            public function exportSql(string $targetPath): string
+            {
+                throw new RuntimeException('Disk penuh saat backup pra-restore.');
+            }
+        };
+
+        try {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('Disk penuh saat backup pra-restore.');
+            $failingService->restoreSql($sqlPath);
+        } finally {
+            @unlink($sqlPath);
+            $this->assertDatabaseHas('items', ['id' => $item->id]);
+        }
+    }
+
     #[Group('mysql')]
     public function test_mysql_compressed_backup_and_restore_round_trip_matches_all_tables_stock_and_receivables(): void
     {
