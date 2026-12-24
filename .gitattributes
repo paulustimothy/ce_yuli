@@ -9,3 +9,11 @@
 /.github export-ignore
 CHANGELOG.md export-ignore
 .styleci.yml export-ignore
+/review-tmp export-ignore
+/review.md export-ignore
+/note.txt export-ignore
+/plan.md export-ignore
+/.env.example export-ignore
+/.env.production.example export-ignore
+/tests export-ignore
+/.git export-ignore
