@@ -45,9 +45,11 @@
 </head>
 <body>
     <div class="header-meta">
-        <div>Jakarta Pusat, {{ \App\Helpers\FormatHelper::dateIndonesian($receiptDate) }}</div>
+        <div>@if(filled($setting->company_city)){{ $setting->company_city }}, @endif{{ \App\Helpers\FormatHelper::dateIndonesian($receiptDate) }}</div>
         <div>{{ strtoupper($setting->company_name) }}</div>
-        <div>Jakarta Pusat</div>
+        @if(filled($setting->company_city))
+            <div>{{ $setting->company_city }}</div>
+        @endif
     </div>
 
     <div class="receipt-title">TANDA TERIMA : {{ $number }}</div>

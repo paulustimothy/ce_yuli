@@ -72,6 +72,20 @@ class ReceiptPrintTest extends TestCase
         $invVoid = $this->makeInvoice($this->customer, '00520', '2026-10-10', 200000, 'void', 'belum_lunas');
         $invOther = $this->makeInvoice($this->otherCustomer, '00521', '2026-10-10', 300000, 'terbit', 'belum_lunas');
 
+        // Default company_city kosong: tidak mencetak nama kota maupun koma di depan tanggal
+        $htmlNoCity = view('pdf.receipt', [
+            'customer' => $this->customer,
+            'invoices' => collect([$invUnpaid, $invPartial]),
+            'totalAmount' => 18375000,
+            'receiptDate' => now()->setDate(2026, 11, 2),
+            'number' => 'TT-00001',
+            'setting' => $this->setting,
+        ])->render();
+        $this->assertStringNotContainsString('Jakarta Pusat', $htmlNoCity);
+        $this->assertStringNotContainsString(', 2 November 2026', $htmlNoCity);
+        $this->assertStringContainsString('2 November 2026', $htmlNoCity);
+
+        $this->setting->update(['company_city' => 'Surabaya']);
         $html = view('pdf.receipt', [
             'customer' => $this->customer,
             'invoices' => collect([$invUnpaid, $invPartial]),
@@ -81,9 +95,9 @@ class ReceiptPrintTest extends TestCase
             'setting' => $this->setting,
         ])->render();
 
-        $this->assertStringContainsString('Jakarta Pusat, 2 November 2026', $html);
+        $this->assertStringContainsString('Surabaya, 2 November 2026', $html);
         $this->assertStringContainsString('GEMMA MAKMUR', $html);
-        $this->assertStringContainsString('Jakarta Pusat', $html);
+        $this->assertStringContainsString('Surabaya', $html);
         $this->assertStringContainsString('TANDA TERIMA : TT-00001', $html);
         $this->assertStringContainsString('YULI (CAHAYA TERANG)', $html);
         $this->assertStringContainsString('JL.GUNUNG SAHARI 6 NO.18 BLK GOLDEN HOTEL', $html);
@@ -215,6 +229,31 @@ class ReceiptPrintTest extends TestCase
                 (string) $octUnpaid2->id,
                 (string) $novUnpaid->id,
             ]);
+    }
+
+    public function test_invoice_pdf_leaves_ppn_row_blank_when_ppn_is_inactive(): void
+    {
+        $inv = $this->makeInvoice($this->customer, '00777', '2026-11-10', 100000, 'terbit', 'belum_lunas');
+        $inv->setRelation('items', collect());
+
+        $htmlNonPpn = view('pdf.invoice', [
+            'invoice' => $inv,
+            'setting' => $this->setting,
+            'isTest' => false,
+        ])->render();
+        $this->assertStringNotContainsString('PPN 11%', $htmlNonPpn);
+
+        $inv->ppn_active = true;
+        $inv->ppn_rate = 11;
+        $inv->ppn_amount = 11000;
+        $inv->total = 111000;
+        $htmlPpn = view('pdf.invoice', [
+            'invoice' => $inv,
+            'setting' => $this->setting,
+            'isTest' => false,
+        ])->render();
+        $this->assertStringContainsString('PPN 11%', $htmlPpn);
+        $this->assertStringContainsString('11.000', $htmlPpn);
     }
 
     private function makeInvoice(

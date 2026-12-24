@@ -205,9 +205,9 @@
                         <td class="totals-val">{{ $invoice->discount_amount > 0 ? \App\Helpers\FormatHelper::number($invoice->discount_amount) : '' }}&nbsp;</td>
                     </tr>
                     <tr>
-                        <td class="totals-label">{{ $ppnLabel }}</td>
-                        <td class="totals-rp bold">Rp</td>
-                        <td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($invoice->ppn_active ? $invoice->ppn_amount : 0) }}</td>
+                        <td class="totals-label">{{ $invoice->ppn_active ? $ppnLabel : '' }}&nbsp;</td>
+                        <td class="totals-rp bold">{{ $invoice->ppn_active ? 'Rp' : '' }}&nbsp;</td>
+                        <td class="totals-val bold">{{ $invoice->ppn_active ? \App\Helpers\FormatHelper::number($invoice->ppn_amount) : '' }}&nbsp;</td>
                     </tr>
                     <tr>
                         <td class="totals-label bold">Total</td>

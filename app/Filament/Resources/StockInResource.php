@@ -58,7 +58,8 @@ class StockInResource extends Resource
                         ->label('Supplier')
                         ->relationship('supplier', 'name')
                         ->searchable()
-                        ->preload()
+                        ->searchDebounce(300)
+                        ->optionsLimit(50)
                         ->required(),
                     TextInput::make('supplier_invoice_no')
                         ->label('No. Nota Supplier (Opsional)')

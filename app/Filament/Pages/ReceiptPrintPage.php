@@ -91,9 +91,15 @@ class ReceiptPrintPage extends Page
                     ->schema([
                         Select::make('customer_id')
                             ->label('Pelanggan')
-                            ->options(fn (): array => Customer::orderBy('name')->pluck('name', 'id')->all())
                             ->searchable()
-                            ->preload()
+                            ->searchDebounce(300)
+                            ->getSearchResultsUsing(fn (string $search): array => Customer::query()
+                                ->when(trim($search) !== '', fn ($q) => $q->where('name', 'like', '%'.trim($search).'%'))
+                                ->orderBy('name')
+                                ->limit(50)
+                                ->pluck('name', 'id')
+                                ->all())
+                            ->getOptionLabelUsing(fn ($value): ?string => $value ? Customer::whereKey($value)->value('name') : null)
                             ->required()
                             ->live()
                             ->afterStateUpdated($refreshSelection),

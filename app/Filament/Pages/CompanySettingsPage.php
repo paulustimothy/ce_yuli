@@ -57,6 +57,7 @@ class CompanySettingsPage extends Page
                         TextInput::make('company_name')->label('Nama Perusahaan')->required()->maxLength(255),
                         TextInput::make('company_tagline')->label('Tagline')->maxLength(255),
                         Textarea::make('company_address')->label('Alamat')->rows(2)->columnSpanFull(),
+                        TextInput::make('company_city')->label('Kota (opsional, untuk Tanda Terima)')->maxLength(100),
                         TextInput::make('company_phone')->label('Telepon')->maxLength(50),
                         TextInput::make('company_email')->label('Email')->email()->maxLength(100),
                         TextInput::make('company_npwp')->label('NPWP (Opsional)')->maxLength(50),
