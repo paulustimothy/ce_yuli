@@ -639,7 +639,7 @@ class InitialStockImportService
             rewind($handle);
             $lineNo = 0;
 
-            while (($row = fgetcsv($handle, 0, $delimiter)) !== false) {
+            while (($row = fgetcsv($handle, 0, $delimiter, escape: '')) !== false) {
                 $lineNo++;
                 $callback($lineNo, $row);
             }

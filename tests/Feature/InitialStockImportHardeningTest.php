@@ -99,6 +99,34 @@ class InitialStockImportHardeningTest extends TestCase
         $this->assertEquals(2.5, Item::where('code', 'CSV-0002')->firstOrFail()->current_stock);
     }
 
+    public function test_csv_import_preserves_comma_quote_and_backslash_values(): void
+    {
+        $specialName = 'Filter, "Oli" \\ A\\';
+        $specialSupplier = 'CV. Mitra, "Utama" \\Jkt\\';
+
+        $stream = fopen('php://temp', 'r+b');
+        $this->assertNotFalse($stream);
+        fputcsv($stream, InitialStockImportService::HEADERS, escape: '');
+        fputcsv($stream, ['ESC-01', $specialName, '', '', 'Umum', 'PCS', '10000', '15000', '2', '0', $specialSupplier], escape: '');
+        rewind($stream);
+        $csvContent = (string) stream_get_contents($stream);
+        fclose($stream);
+
+        $path = storage_path('app/test_escape_import.csv');
+        file_put_contents($path, $csvContent);
+
+        try {
+            $result = app(InitialStockImportService::class)->stagePreview($path);
+            $this->assertSame(1, $result['valid_count']);
+            $this->assertSame(0, $result['error_count']);
+            $this->assertSame($specialName, $result['rows'][0]['name']);
+            $this->assertSame($specialSupplier, $result['rows'][0]['supplier']);
+        } finally {
+            @unlink($path);
+            @unlink(config('import.staging_dir').DIRECTORY_SEPARATOR.($result['token'] ?? '').'.jsonl');
+        }
+    }
+
     public function test_xlsx_over_configured_row_limit_is_rejected_with_csv_hint(): void
     {
         config(['import.max_xlsx_rows' => 2]);

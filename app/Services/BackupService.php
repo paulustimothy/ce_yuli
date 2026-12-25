@@ -582,13 +582,13 @@ class BackupService
                 }
 
                 try {
-                    fputcsv($handle, $spec['headers']);
+                    fputcsv($handle, $spec['headers'], escape: '');
                     $this->streamTableRows(
                         $spec['table'],
                         $spec['columns'],
                         $spec['map'],
                         function (array $rowValues) use ($handle): void {
-                            fputcsv($handle, $rowValues);
+                            fputcsv($handle, $rowValues, escape: '');
                         },
                     );
                 } finally {

@@ -150,6 +150,36 @@ class BackupHardeningTest extends TestCase
         }
     }
 
+    public function test_csv_export_preserves_comma_quote_and_backslash_values(): void
+    {
+        $specialName = 'Bearing, "SKF" \\ 6205\\';
+        Item::create(['code' => 'CSV-ESC-1', 'name' => $specialName, 'unit' => 'PCS']);
+
+        $csvZip = $this->tempBackupRoot.'/test_escape_csv.zip';
+        app(BackupService::class)->exportCsvZip($csvZip);
+
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($csvZip) === true);
+        $itemsCsv = (string) $zip->getFromName('Items.csv');
+        $zip->close();
+
+        $stream = fopen('php://temp', 'r+b');
+        $this->assertNotFalse($stream);
+        fwrite($stream, $itemsCsv);
+        rewind($stream);
+
+        $headers = fgetcsv($stream, 0, ',', '"', escape: '');
+        $rows = [];
+        while (($row = fgetcsv($stream, 0, ',', '"', escape: '')) !== false) {
+            $rows[] = array_combine($headers, $row);
+        }
+        fclose($stream);
+
+        $match = collect($rows)->firstWhere('Kode', 'CSV-ESC-1');
+        $this->assertNotNull($match);
+        $this->assertSame($specialName, $match['Nama']);
+    }
+
     public function test_export_sql_checks_disk_space_before_running(): void
     {
         $lowDiskService = new class extends BackupService
