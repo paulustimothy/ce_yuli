@@ -23,6 +23,10 @@ class BackupService
 
     public const DEFAULT_MAX_TOTAL_MB = 300;
 
+    public const AUTO_RETRY_COOLDOWN_MINUTES = 30;
+
+    public const AUTO_MAX_ATTEMPTS_PER_DAY = 3;
+
     private const CHUNK_SIZE = 2000;
 
     private const STREAM_CHUNK_BYTES = 65536;
@@ -712,11 +716,32 @@ class BackupService
         }
 
         if (Schema::hasTable('backup_logs')) {
-            return ! BackupLog::query()
+            $hasSuccess = BackupLog::query()
                 ->where('type', 'automatic')
                 ->where('status', 'success')
                 ->where('started_at', '>=', $scheduledAt)
                 ->exists();
+
+            if ($hasSuccess) {
+                return false;
+            }
+
+            $failedToday = BackupLog::query()
+                ->where('type', 'automatic')
+                ->where('status', 'failed')
+                ->where('started_at', '>=', $current->copy()->startOfDay());
+
+            if ((clone $failedToday)->count() >= self::AUTO_MAX_ATTEMPTS_PER_DAY) {
+                return false;
+            }
+
+            $latestFailed = $failedToday->latest('id')->first(['started_at', 'finished_at']);
+            if ($latestFailed !== null) {
+                $lastFailedAt = $latestFailed->finished_at ?? $latestFailed->started_at;
+                if ($lastFailedAt !== null && $lastFailedAt->copy()->addMinutes(self::AUTO_RETRY_COOLDOWN_MINUTES)->gt($current)) {
+                    return false;
+                }
+            }
         }
 
         return true;

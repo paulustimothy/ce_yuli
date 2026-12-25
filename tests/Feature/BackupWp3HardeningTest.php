@@ -93,6 +93,56 @@ class BackupWp3HardeningTest extends TestCase
         $this->assertSame(1, BackupLog::where('type', 'automatic')->where('status', 'success')->count());
     }
 
+    public function test_failed_automatic_backup_waits_30_minutes_and_stops_after_3_attempts_per_day(): void
+    {
+        Setting::current()->update(['backup_time' => '17:30']);
+        $service = app(BackupService::class);
+
+        // Attempt 1 failed at 17:30
+        BackupLog::create([
+            'type' => 'automatic',
+            'formats' => 'sql',
+            'status' => 'failed',
+            'started_at' => Carbon::parse('2026-12-24 17:30:00', 'Asia/Jakarta'),
+            'finished_at' => Carbon::parse('2026-12-24 17:31:00', 'Asia/Jakarta'),
+        ]);
+
+        // 29 minutes after finish -> still cooling down
+        $this->assertFalse($service->isAutomaticBackupDue(Carbon::parse('2026-12-24 18:00:00', 'Asia/Jakarta')));
+        // 30 minutes after finish -> retry allowed
+        $this->assertTrue($service->isAutomaticBackupDue(Carbon::parse('2026-12-24 18:01:00', 'Asia/Jakarta')));
+
+        // Manual failure does not count toward automatic retry limit
+        BackupLog::create([
+            'type' => 'manual',
+            'formats' => 'sql',
+            'status' => 'failed',
+            'started_at' => Carbon::parse('2026-12-24 18:02:00', 'Asia/Jakarta'),
+            'finished_at' => Carbon::parse('2026-12-24 18:02:00', 'Asia/Jakarta'),
+        ]);
+        $this->assertTrue($service->isAutomaticBackupDue(Carbon::parse('2026-12-24 18:05:00', 'Asia/Jakarta')));
+
+        // Attempts 2 and 3 failed
+        BackupLog::create([
+            'type' => 'automatic',
+            'formats' => 'sql',
+            'status' => 'failed',
+            'started_at' => Carbon::parse('2026-12-24 18:05:00', 'Asia/Jakarta'),
+            'finished_at' => Carbon::parse('2026-12-24 18:05:00', 'Asia/Jakarta'),
+        ]);
+        BackupLog::create([
+            'type' => 'automatic',
+            'formats' => 'sql',
+            'status' => 'failed',
+            'started_at' => Carbon::parse('2026-12-24 18:40:00', 'Asia/Jakarta'),
+            'finished_at' => Carbon::parse('2026-12-24 18:40:00', 'Asia/Jakarta'),
+        ]);
+
+        // 3 failed today -> blocked even hours later, resets next day
+        $this->assertFalse($service->isAutomaticBackupDue(Carbon::parse('2026-12-24 22:00:00', 'Asia/Jakarta')));
+        $this->assertTrue($service->isAutomaticBackupDue(Carbon::parse('2026-12-25 17:30:00', 'Asia/Jakarta')));
+    }
+
     public function test_retention_enforces_size_limit_but_always_keeps_at_least_three_newest(): void
     {
         $service = app(BackupService::class);
