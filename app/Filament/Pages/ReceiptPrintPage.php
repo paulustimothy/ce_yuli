@@ -157,11 +157,11 @@ class ReceiptPrintPage extends Page
                             ->label('Faktur yang Dimasukkan')
                             ->options(fn (Get $get): array => $this->eligibleInvoicesFromGet($get)
                                 ->mapWithKeys(fn (Invoice $invoice): array => [
-                                    (string) $invoice->id => "{$invoice->number} · {$invoice->date->format('j-M-y')} · Total: ".FormatHelper::rupiah($invoice->total).' · Sudah Dibayar: '.FormatHelper::rupiah($invoice->paid_amount).' · Sisa Tagihan: '.FormatHelper::rupiah($invoice->remainingAmount()),
+                                    (string) $invoice->id => "{$invoice->number} · {$invoice->date->format('j-M-y')} · ".FormatHelper::rupiah($invoice->total),
                                 ])
                                 ->all())
                             ->bulkToggleable()
-                            ->columns(1)
+                            ->columns(2)
                             ->live()
                             ->helperText(function (Get $get): ?string {
                                 if (! $get('customer_id')) {
@@ -172,7 +172,7 @@ class ReceiptPrintPage extends Page
                                     return 'Tidak ada faktur terbit yang belum lunas pada periode ini.';
                                 }
 
-                                return 'Menampilkan faktur berstatus terbit dan belum lunas beserta Total, Sudah Dibayar, dan Sisa Tagihan.';
+                                return 'Hanya menampilkan faktur berstatus terbit dan belum lunas (jumlah memakai total faktur penuh).';
                             }),
                         TextEntry::make('selected_summary')
                             ->label('Ringkasan')
@@ -183,13 +183,8 @@ class ReceiptPrintPage extends Page
                                     ->map(fn ($id): int => (int) $id)
                                     ->all();
                                 $selected = $eligible->whereIn('id', $selectedIds);
-                                $total = (int) $selected->sum('total');
-                                $paid = (int) $selected->sum('paid_amount');
-                                $remaining = (int) $selected->sum(fn (Invoice $invoice): int => $invoice->remainingAmount());
 
-                                return "{$selected->count()} faktur dipilih | Total: ".FormatHelper::rupiah($total)
-                                    .' | Sudah Dibayar: '.FormatHelper::rupiah($paid)
-                                    .' | Sisa Tagihan: '.FormatHelper::rupiah($remaining);
+                                return "{$selected->count()} faktur dipilih | Total: ".FormatHelper::rupiah((int) $selected->sum('total'));
                             }),
                     ]),
             ])
@@ -312,7 +307,7 @@ class ReceiptPrintPage extends Page
             ->orderBy('date')
             ->orderBy('number')
             ->orderBy('id')
-            ->get(['id', 'number', 'date', 'total', 'paid_amount']);
+            ->get(['id', 'number', 'date', 'total']);
     }
 
     /**

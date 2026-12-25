@@ -123,7 +123,7 @@ class PdfPrintController extends Controller
             ->orderBy('date')
             ->orderBy('number')
             ->orderBy('id')
-            ->get(['id', 'number', 'date', 'total', 'paid_amount']);
+            ->get(['id', 'number', 'date', 'total']);
 
         abort_if($invoices->isEmpty(), 404, 'Tidak ada faktur belum lunas yang ditemukan.');
 
@@ -134,8 +134,6 @@ class PdfPrintController extends Controller
             'customer' => $customer,
             'invoices' => $invoices,
             'totalAmount' => (int) $invoices->sum('total'),
-            'paidAmount' => (int) $invoices->sum('paid_amount'),
-            'remainingAmount' => (int) $invoices->sum(fn (Invoice $invoice): int => $invoice->remainingAmount()),
             'receiptDate' => Carbon::parse($validated['receipt_date']),
             'number' => $validated['number'],
             'setting' => $setting,

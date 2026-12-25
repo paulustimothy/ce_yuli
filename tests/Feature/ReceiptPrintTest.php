@@ -77,8 +77,6 @@ class ReceiptPrintTest extends TestCase
             'customer' => $this->customer,
             'invoices' => collect([$invUnpaid, $invPartial]),
             'totalAmount' => 18375000,
-            'paidAmount' => 5000000,
-            'remainingAmount' => 13375000,
             'receiptDate' => now()->setDate(2026, 11, 2),
             'number' => 'TT-00001',
             'setting' => $this->setting,
@@ -92,8 +90,6 @@ class ReceiptPrintTest extends TestCase
             'customer' => $this->customer,
             'invoices' => collect([$invUnpaid, $invPartial]),
             'totalAmount' => 18375000,
-            'paidAmount' => 5000000,
-            'remainingAmount' => 13375000,
             'receiptDate' => now()->setDate(2026, 11, 2),
             'number' => 'TT-00001',
             'setting' => $this->setting,
@@ -107,15 +103,9 @@ class ReceiptPrintTest extends TestCase
         $this->assertStringContainsString('JL.GUNUNG SAHARI 6 NO.18 BLK GOLDEN HOTEL', $html);
         $this->assertStringContainsString('1-Oct-26', $html);
         $this->assertStringContainsString('8-Oct-26', $html);
-        $this->assertStringContainsString('Total', $html);
-        $this->assertStringContainsString('Sudah Dibayar', $html);
-        $this->assertStringContainsString('Sisa Tagihan', $html);
         $this->assertStringContainsString('5.875.000', $html);
         $this->assertStringContainsString('12.500.000', $html);
-        $this->assertStringContainsString('5.000.000', $html);
-        $this->assertStringContainsString('7.500.000', $html);
         $this->assertStringContainsString('18.375.000', $html);
-        $this->assertStringContainsString('13.375.000', $html);
         $this->assertStringContainsString('BUDI SANTOSO', $html);
         $this->assertStringContainsString('No rek : 285-305-2868', $html);
         $this->assertStringContainsString('TJONG ERWIN KUSUMA', $html);
@@ -210,10 +200,7 @@ class ReceiptPrintTest extends TestCase
             ->set('data.month', 10)
             ->set('data.year', 2026)
             ->set('data.customer_id', $this->customer->id)
-            ->assertSet('data.invoice_ids', [(string) $octUnpaid1->id, (string) $octUnpaid2->id])
-            ->assertSee('Total: Rp 18.375.000')
-            ->assertSee('Sudah Dibayar: Rp 1.000.000')
-            ->assertSee('Sisa Tagihan: Rp 17.375.000');
+            ->assertSet('data.invoice_ids', [(string) $octUnpaid1->id, (string) $octUnpaid2->id]);
 
         // Uncheck one invoice and print -> consumes TT-00001 and logs activity
         $component
