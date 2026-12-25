@@ -28,6 +28,7 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
+use Filament\Support\RawJs;
 use Filament\Tables;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
@@ -113,7 +114,9 @@ class QuotationResource extends Resource
                                 )),
                             TextInput::make('unit_price')
                                 ->label('Harga Satuan (Rp)')
-                                ->numeric()
+                                ->integer()
+                                ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                                ->stripCharacters('.')
                                 ->minValue(0)
                                 ->required()
                                 ->live(onBlur: true)
@@ -138,7 +141,9 @@ class QuotationResource extends Resource
                         ->live(),
                     TextInput::make('discount_value')
                         ->label('Nilai Diskon')
-                        ->numeric()
+                        ->integer()
+                        ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                        ->stripCharacters('.')
                         ->default(0)
                         ->minValue(0)
                         ->rules([
@@ -156,8 +161,16 @@ class QuotationResource extends Resource
                     TextEntry::make('summary_preview')
                         ->label('Ringkasan Total')
                         ->state(function (Get $get): string {
+                            // `$get('items')` bypasses child `stripCharacters('.')` casts inside a Repeater.
+                            $items = array_map(fn (array $row): array => [
+                                ...$row,
+                                'unit_price' => is_string($row['unit_price'] ?? null)
+                                    ? (int) str_replace('.', '', $row['unit_price'])
+                                    : (int) ($row['unit_price'] ?? 0),
+                            ], $get('items') ?? []);
+
                             $totals = app(InvoiceCalculatorService::class)->calculateTotals(
-                                $get('items') ?? [],
+                                $items,
                                 $get('discount_type') ?? 'nominal',
                                 (int) ($get('discount_value') ?? 0),
                                 (bool) ($get('ppn_active') ?? true),

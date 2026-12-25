@@ -1,365 +1,332 @@
-**Lingkungan terverifikasi (FAKTA):** PHP `8.3.6`, Laravel `13.48.0`, Filament `5.12.6`, Livewire `v4.4.13`, DomPDF `3.1.2`, Maatwebsite Excel `4.0.7`, MySQL `8.0.46`, timezone `Asia/Jakarta`, locale `id` (composer.json, config/app.php, output `php artisan about`).
+Ran record DB size and clean up scale DB
+Ran verify exact line numbers for report citations
+
+# Laporan Review Kesiapan Produksi — Sistem Stok & Faktur Sparepart (`ce_yuli`)
+
+**Konteks & versi lingkungan (FAKTA):**
+- Aplikasi: Laravel `13.48.0`, Filament `5.12.6`, `barryvdh/laravel-dompdf` `3.1.2`, `openspout/openspout` `4.33.0`, `maatwebsite/excel` `4.0.7` (tidak dipakai langsung), PHP `8.3.6` (CLI lokal **tanpa `ext-bcmath`**), PHPUnit `12.5.50`, Pint `1.33.0`.
+- Database lokal: MySQL `8.0.46-0ubuntu0.24.04.6`, `innodb_buffer_pool_size = 128 MB`, `time_zone = SYSTEM (WIB)`, `sql_mode` strict aktif.
+- Resource host review: RAM 11 GiB, 4 core, **disk `/` terpakai 95% (sisa 13 GB dari 233 GB)**.
+- Batas perubahan: tidak ada file project yang diubah; hanya script audit sementara di `review-tmp/audit/` (database uji `ce_yuli_scale_review` dan `ce_yuli_restore_review` sudah dihapus setelah pengukuran agar disk tidak penuh).
+- Catatan khusus: ditemukan `review-tmp/` dan `review.md` dari review sebelumnya; semua temuan di bawah diverifikasi ulang langsung terhadap kode dan uji nyata hari ini.
 
 ---
 
-## **A. Ringkasan Eksekutif**
+## A. Ringkasan Eksekutif
 
-**Verdict: NO-GO** untuk produksi pada skala data besar (dan **Go dengan syarat ketat** hanya jika skala awal masih kecil < 5.000 faktur & wajib tutup celah keamanan/integritas lebih dulu).
+**Verdict: NO-GO untuk produksi saat ini (berubah menjadi Go dengan syarat setelah seluruh item Kritis dan Tinggi beres).**
 
-**5 Alasan Utama:**
+Secara inti transaksi stok/penomoran, aplikasi ini sudah lebih matang dibanding proyek Laravel/Filament standar: penguncian baris (`lockForUpdate`), `UNIQUE(doc_year, number)`, void berantai, dan snapshot `cost_price_snapshot` terbukti **lulus** uji konkurensi nyata di MySQL. Namun ada **5 alasan utama** kenapa belum layak langsung go-live:
 
-1.  **Backup Excel/CSV dan Ekspor Laporan OOM Crash pada Data Besar (Kritis):** `BackupService::datasets()` (BackupService.php) dan `ReportService::exportExcel()` (ReportService.php) memuat seluruh tabel ke memori PHP sekaligus. Diuji pada 100k item / 100k faktur / 600k mutasi stok dengan limit 512 MB, ketiganya **crash Fatal Error OOM (`EXIT:255`)**. Pada skala target 3 juta `stock_movements`, limit baris `.xlsx` (1.048.576 baris) juga pasti terlampaui. Fatal OOM memotong proses sebelum `catch (\Throwable)` di `BackupService::run()` berjalan sehingga status gagal tidak tercatat di dashboard.
-2.  **Deadlock Penomoran Tahun Baru & Ketiadaan Constraint Unik Nomor di DB (Kritis):** Simulasi 6 proses bersamaan saat dokumen pertama tahun baru (`DocumentNumberService::generate()`, DocumentNumberService.php) memicu **5 dari 6 worker gagal karena `SQLSTATE[40001]: 1213 Deadlock found`** (gap lock MySQL InnoDB pada baris counter yang belum ada). Di sisi skema, kolom `number` pada `invoices`, `delivery_notes`, `quotations`, dan `stock_ins` hanya memakai `index()`, tanpa constraint `unique` per tahun (2026_12_16_000004_create_sales_tables.php).
-3.  **Lubang Otorisasi & Tidak Ada Guard Imutabilitas Level Model (Tinggi):** `StockMovementResource` tidak punya `Policy`, `BaseOwnerPolicy` tidak mendefinisikan `deleteAny`/`forceDelete*`/`restore*`, `strictAuthorization()` Filament tidak diaktifkan, dan `User::canAccessPanel()` mengizinkan `['owner', 'admin', 'gudang', 'sales']` (User.php). Hasil uji HTTP nyata: user `sales` mendapat **HTTP 200** pada `/admin` (seluruh KPI laba/piutang Owner) dan `/admin/stock-movements` (bisa lihat modal), serta `canDelete(StockMovement)` dan `canDeleteAny(Invoice)` bernilai **`true`**. Selain itu, dokumen terbit bisa diubah/dihapus langsung di level Eloquent karena tidak ada `updating`/`deleting` event guard dan semua model memakai `$guarded = ['id']`.
-4.  **Query Full-Table Scan, N+1/Window Cost & Bottleneck Dashboard/Laporan (Tinggi):** Tidak ada index pada `invoices.date`, `invoices.due_date`, `stock_ins.date`, `payments.payment_date`, dan hampir seluruh filter tanggal memakai `whereDate(...)` yang membunuh index. Pada skala 20% transaksi (100k faktur / 600k mutasi): pencarian `ListStockMovements` memakan **9.815 ms** (~9,8 detik), laporan laba per faktur 1 tahun **3.961 ms**, grafik dashboard **1.456 ms (+50 MB RAM)**, dan `Cetak PDF 200 baris` **4.636 ms** (melebihi target < 3 detik).
-5.  **Konfigurasi Produksi, Test Suite & Konsistensi Aturan Bisnis Belum Bersih (Tinggi):** `php artisan test` **gagal** (38 passed, 1 failed pada ItemPhotoSeederTest.php), Pint **gagal** di 2 file, `composer audit` menemukan 2 kerentanan (`guzzlehttp/guzzle` High, `nette/php-generator` Medium), `.env` berstatus `APP_DEBUG=true`, tidak ada security headers, dan aturan bisnis **Faktur Cash di kode bertolak belakang dengan PRD** (PRD: Cash otomatis Lunas saat terbit; Kode: Cash dimulai `belum_lunas` karena perubahan di `note.txt`).
-
----
-
-## **B. Scorecard (0–10)**
-
-| Aspek                       | Skor         | Alasan Singkat (Fakta Terverifikasi)                                                                                                                                                                                                                                                                                                                                                                             |
-| --------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Keamanan**                | **4,5 / 10** | Login throttled (5/menit) & DomPDF `enable_remote=false` + path traversal backup terproteksi (`realpath`). Namun `.env` `APP_DEBUG=true`, `SESSION_ENCRYPT=false`, tanpa 2FA, tanpa security headers, `StockMovement` tanpa Policy, `sales` tembus `/admin` & `/admin/stock-movements` (HTTP 200), `$guarded=['id']` di semua model, dan 2 advisory `composer audit`.                                            |
-| **Integritas Data**         | **6,0 / 10** | `lockForUpdate()` berhasil mencegah race kondisi stok minus (1 dari 4 lolos) dan double-convert SJ/Penawaran. Namun `DocumentNumberService` deadlock saat pergantian tahun baru, tanpa DB unique constraint nomor per tahun, tanpa model-level immutability guard, bug prorata diskon `allocateLineDiscounts()` selisih Rp1, serta konversi SJ→Faktur tidak memvalidasi kesamaan qty/item di server saat terbit. |
-| **Performa & Skalabilitas** | **3,5 / 10** | Select item sudah async `limit(50)`, tetapi pencarian memakai `LIKE '%...%'` (scan indeks penuh), index tanggal/jatuh tempo hilang + `whereDate()`, chart dashboard memuat ratusan ribu model Eloquent ke RAM, `BackupService` & `ReportService` ekspor Excel/CSV OOM crash di 512 MB pada 100k data, `ListStockMovements` search 9,8 detik di 600k baris, PDF 200 baris 4,6 detik.                              |
-| **Kesiapan Operasional**    | **4,5 / 10** | Tersedia `stock:reconcile`, `backup:run`, `restoreSql` (terbukti restore round-trip MySQL cocok 100% di dataset kecil), dan `WINDOWS_SETUP.md`. Namun jadwal `23:00` terlewat jika PC kantor mati malam, `mysqldump` buffer seluruh output di RAM (228 MB peak pada dump 188 MB), upload restore dibatasi 100 MB, tidak ada log rotation (`single` log), dan belum ada health/backup-missed recovery.            |
-| **Kualitas Kode**           | **7,0 / 10** | Pemisahan `App\Services\*` dari Filament Resource rapi dan mudah dibaca. Namun masih memakai `float` untuk stok & tarif PPN, tanpa Enum PHP 8.1+ (string status tersebar), Pint gagal di 2 file, `ItemPhotoSeeder` kosong meski ada gambar di `database/seeders/images/`, dan duplikasi logika minor di Resource pages.                                                                                          |
-| **Kelengkapan Fitur**       | **7,0 / 10** | Alur inti Penawaran → SJ → Faktur → Pembayaran parsial, snapshot modal/harga, void berantai, terbilang, meterai, impor stok awal, dan 5 laporan sudah tersedia. Celah lapangan besar: belum ada retur jual/beli, hutang supplier, stok opname terstruktur, filter/pencarian merk kendaraan di form, diskon per item, dan status Penawaran/SJ tanpa audit log untuk Approve/Reject.                               |
-| **Kualitas Test**           | **5,5 / 10** | 38 test (315 assertions) mencakup Lampiran A, alur stok/void, dan Livewire dasar dengan baik. Namun `php artisan test` **gagal** karena `ItemPhotoSeederTest` dibiarkan default (`GET /` expect 200), seluruh test jalan di SQLite `:memory:` sehingga tidak menangkap deadlock MySQL, OOM skala besar, maupun bug akses `sales` user.                                                                           |
+1. **Bug operasional & crash produksi terverifikasi (FAKTA):** Semua route `/admin/print/*` mengembalikan **HTTP 500** saat diakses tanpa login dari browser (`Route [login] not defined`); `BackupService` memanggil `env()` di luar `config/` sehingga `config:cache` mematikan konfigurasi backup; `ReportService::allocateLineDiscounts()` **crash `TypeError`** untuk transaksi > Rp 3 miliar saat `ext-bcmath` tidak terpasang (terbukti di PHP CLI lokal ini); dan DomPDF 200 baris memakai **140,5 MB RAM** (melewati default `memory_limit = 128M` di `php:8.3-apache`).
+2. **Skala data besar & backup belum aman di disk produksi (FAKTA):** Di skala target (500 ribu faktur / 2 juta baris / 3 juta mutasi stok / 400 ribu pembayaran), DB memakan **1.479,3 MB** (`stock_movements` sendiri **795,0 MB**, indeks > data) dan 1 file SQL mentah berukuran **859,3 MB**. Dengan retensi default `backup_keep_count = 30`, total backup mencapai **~25,8 GB** tanpa kompresi. Selain itu backup & restore dijalankan sinkron di HTTP request Livewire.
+3. **Dashboard, pencarian, dan laporan jebol dari target < 1 detik di skala target (FAKTA):** Cold load dashboard menghabiskan gabungan query **~14,8 detik**, bahkan warm cache masih **~5,6 detik** setiap buka karena 2 widget tidak di-cache; pencarian `LIKE '%...%'` mencapai **3,0–4,4 detik**; `receivablesReport()` menyedot **+412 MB RAM (peak 532,5 MB, 11,8 detik)**.
+4. **Ketidaksesuaian aturan bisnis & drift skema database asli (FAKTA):** Klaim **"Faktur Cash otomatis Lunas" tidak benar** — di kode (`issueInvoice`) dan di `README.md`, Faktur Cash tetap `belum_lunas`. Selain itu database lokal `ce_yuli` mengandung migrasi yatim `2026_12_22_163140_create_invoice_receipts_table` dan tabel `invoice_receipts` yang **tidak ada file migrasinya di repo**, sementara modul Tanda Terima saat ini tidak menyimpan histori ke DB dan meng-hardcode kota `"Jakarta Pusat"`.
+5. **Celah keamanan & integritas tingkat model/dependency (FAKTA):** `composer audit` menemukan **2 advisory** (1 **High** di `openspout/openspout`, 1 Medium di `league/commonmark`); `User::isOwner()` bersifat *fail-open* (`$this->role ?? 'owner'`); dokumen terbit (`Invoice`, `InvoiceItem`) masih bisa diubah via Eloquent tanpa `updating` guard dan `ActivityLog` bisa dihapus; tidak ada 2FA (kolom 2FA justru dihapus oleh migrasi terakhir).
 
 ---
 
-## **C. Tabel Temuan (Diurutkan dari Severity Tertinggi)**
+## B. Scorecard (0–10)
 
-### **1\. \[REV-01\] Kritis · Performa & Operasional · `BackupService` & `ReportService` OOM Crash + Lampaui Batas Baris Excel**
-
-- **Bukti (FAKTA):**
-    - BackupService.php:341-405 memanggil `->get()` tanpa chunk pada seluruh tabel (`Item`, `Invoice`, `Payment`, `StockMovement`).
-    - BackupService.php:137-162 memanggil `File::put($targetPath, $process->getOutput())` yang menahan seluruh stdout `mysqldump` dalam string PHP.
-    - ReportService.php:21-214,641-705 memuat seluruh record ke array PHP lalu memanggil `$sheet->fromArray()`.
-    - Hasil eksekusi nyata pada `ce_yuli_review` (100k item, 100k faktur, 600k mutasi) dengan `-d memory_limit=512M`:
-        - `BackupService::exportExcel()` → **Fatal Error OOM** di `HasAttributes.php:839` (`EXIT:255`).
-        - `BackupService::exportCsvZip()` → **Fatal Error OOM** di `HasAttributes.php:823` (`EXIT:255`).
-        - `ReportService::exportExcel('stock')` → **Fatal Error OOM** di `Cells.php:415` (`EXIT:255`).
-        - `ReportService::exportExcel('sales'/'profit')` → **Fatal Error OOM** di `zipstream-php/src/File.php:334` (`EXIT:255`).
-        - `BackupService::exportSql()` → dump 188,14 MB membutuhkan **228,65 MB peak RAM** (pada skala penuh ~900 MB–1 GB akan OOM di `memory_limit=512M`).
-    - Selain itu, BackupService.php:79-89 hanya menangkap `\Throwable`, tidak menangkap PHP Fatal Error OOM, sehingga status `last_backup_status` tidak berubah menjadi `failed`.
-    - BackupPage.php:60 membatasi upload restore maksimal `102400` KB (100 MB), padahal dump 20% skala sudah 188,14 MB.
-- **Dampak Nyata bagi Bisnis:** Backup harian otomatis & ekspor laporan lumpuh total saat transaksi membesar; Owner menyangka backup aman padahal gagal diam-diam; restore via UI mustahil saat ukuran DB > 100 MB; file `.xlsx` tidak mampu menampung 3 juta mutasi stok (batas format `.xlsx` = 1.048.576 baris).
-- **Perbaikan yang Disarankan (REKOMENDASI):**
-
-    ```
-    diff--- a/app/Services/BackupService.php+++ b/app/Services/BackupService.php@@ -150,15 +150,14 @@         $args[] = (string) $dbConfig['database'];-        $process = new Process($args, null, $env);-        $process->setTimeout(120);-        $process->run();--        if (! $process->isSuccessful()) {-            throw new \RuntimeException('mysqldump gagal: '.$process->getErrorOutput());-        }--        File::put($targetPath, $process->getOutput());+        $fh = fopen($targetPath, 'wb');+        $process = new Process($args, null, $env);+        $process->setTimeout(900);+        $process->run(function (string $type, string $buffer) use ($fh): void {+            if ($type === Process::OUT) {+                fwrite($fh, $buffer);+            }+        });+        fclose($fh);+        if (! $process->isSuccessful()) {+            @unlink($targetPath);+            throw new \RuntimeException('mysqldump gagal: '.$process->getErrorOutput());+        }
-    ```
-
-    1.  Stream output `mysqldump` langsung ke file (`proc_open` stdout ke file handle atau `> file`) dan kompres `.sql.gz` agar RAM PHP O(1).
-    2.  Untuk backup CSV: stream per 2.000 baris memakai `cursor()` / `chunkById()` langsung ke `fopen` CSV lalu masukkan ke `ZipArchive`. Untuk backup Excel pada data besar: jadikan opsional/dibatasi master+tahun berjalan atau split sheet per 500k baris, dan tangkap shutdown error (`register_shutdown_function`) untuk menandai `last_backup_status = 'failed'`.
-    3.  Untuk `ReportService::exportExcel`: gunakan `FromQuery` + `WithChunkReading` / streaming `OpenSpout` atau `CSV` dengan `chunkById()`, serta wajibkan filter rentang tanggal maksimal (misal 3 bulan) untuk ekspor per item.
-
-- **Estimasi Usaha:** **L**
+| Aspek | Skor | Alasan singkat |
+|---|---:|---|
+| Keamanan | **5,5 / 10** | Login throttling, `strictAuthorization()`, security headers dasar, dan escaping Blade baik. Turun karena HTTP 500 unauth `/admin/print/*`, 2 advisory `composer audit` (1 High), `User::isOwner()` fail-open, tanpa 2FA, tanpa CSP, `backup_extra_path` tanpa validasi path, izin file SQL `0664`. |
+| Integritas data | **7,5 / 10** | Transaksi + `lockForUpdate`, urutan kunci `item_id` anti-deadlock, `UNIQUE(doc_year, number)`, void berantai, dan snapshot laba terbukti lulus di MySQL. Turun karena tidak ada `updating` guard pada dokumen terbit/`*_items`, `ActivityLog` bisa dihapus, `reconcile(--fix)` tanpa lock per item, dan `InvoiceCalculatorService` menerima qty negatif. |
+| Performa & skalabilitas | **4,0 / 10** | Bagus di skala kecil-menengah (< 50k faktur), namun di 500k faktur / 3M mutasi banyak query 2,5–4,4 detik, `preload()` 20k pelanggan, `stockReport()`/+`receivablesReport()` memuat semua ke RAM, import Excel 10k baris menyedot +134 MB RAM & 2,59 MB JSON Livewire, backup sinkron di HTTP request. |
+| Kesiapan operasional | **4,5 / 10** | Ada Docker Compose, backup otomatis SQL, alert widget stale/gagal, dan perintah `backup:restore` + `stock:reconcile`. Turun karena `env()` di luar `config/` (rusak jika `config:cache`), tidak ada `php.ini` produksi di Dockerfile, permission mismatch `scheduler` (root) vs `www-data`, backup tidak terkompresi, drift migrasi di `ce_yuli`, font CDN eksternal, dan tidak ada `config/route/view:cache` di deploy image. |
+| Kualitas kode | **7,0 / 10** | Service layer bersih (`DocumentTransitionService`, `PaymentService`, `InvoiceCalculatorService`, `BackupService`), Pint 100% lulus pada kode app. Turun karena `$guarded = ['id']` di hampir semua model, status masih string mentah (belum PHP Enum), `maatwebsite/excel` tidak terpakai, `ext-bcmath` tidak dideklarasikan di `composer.json`, dan duplikasi template/query laporan. |
+| Kelengkapan fitur | **6,5 / 10** | Alur Penawaran -> SJ -> Faktur -> Pembayaran, PDF (terbilang, meterai, watermark), import stok awal, dan laporan inti sudah lengkap. Celah lapangan utama: retur jual/beli, hutang supplier, histori Tanda Terima (tabel tidak ada di repo), backup tanpa detail baris item (`*_items`) pada CSV/Excel, dan kota hardcode `"Jakarta Pusat"`. |
+| Kualitas test | **6,5 / 10** | 74 test (72 lulus, 2 grup `mysql` lulus saat dijalankan terpisah = 11.163 + 9 assertions) mencakup alur bisnis, largest-remainder, dan backup SQLite. Celah kritis: test konkurensi MySQL bergantung pada file untracked `review-tmp/concurrent_worker.php`, test unauth PDF memakai `getJson()` (melewatkan HTTP 500), dan tidak ada test round-trip backup/restore MySQL atau test `config:cache`. |
 
 ---
 
-### **2\. \[REV-02\] Kritis · Integritas Data · Deadlock Penomoran Awal Tahun & Tanpa Constraint Unik DB**
+## C. Tabel Temuan (Diurutkan dari Severity Tertinggi)
 
-- **Bukti (FAKTA):**
-    - DocumentNumberService.php:25-40 menjalankan `DocumentCounter::where('type', $type)->where('year', $year)->lockForUpdate()->first()`, lalu jika kosong memanggil `DocumentCounter::create(...)`.
-    - Uji multi-proses pada `ce_yuli_review` (`review-tmp/verify_extra.php` tahun `2031`): 1 worker berhasil (`00001`), **5 worker lain crash dengan `SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock`**.
-    - DocumentNumberService.php:31: `$hasPreviousYear = DocumentCounter::where('type', $type)->exists()` tidak mengecek `year < $year`. Jika ada faktur 2026 lalu user input faktur backdated 2025, sistem memakai `1` (terverifikasi: `Backdated 2025 ... => 00001` meski `start_number=914`).
-    - 2026_12_16_000004_create_sales_tables.php:13,56,89 dan 2026_12_16_000003_create_stock_tables.php:13: kolom `number` tidak memiliki unique constraint `(doc_year, number)` di database.
-- **Dampak Nyata bagi Bisnis:** Saat pergantian tahun baru (atau jenis dokumen pertama di tahun baru) dengan lebih dari 1 tab/permintaan bersamaan, penerbitan dokumen gagal dengan SQL error 500. Tanpa constraint unik di DB, celah aplikasi/tinker dapat membuat dua faktur bernomor sama di tahun yang sama.
-- **Perbaikan yang Disarankan (REKOMENDASI):**
+> Legenda usaha: **S** (< 0,5 hari), **M** (0,5–2 hari), **L** (2–5+ hari).
 
-    ```
-    diff--- a/app/Services/DocumentNumberService.php+++ b/app/Services/DocumentNumberService.php@@ -22,19 +22,15 @@         };         $next = DB::transaction(function () use ($type, $year, $startNumber): int {+            $hasPreviousYear = DocumentCounter::where('type', $type)->where('year', '<', $year)->exists();+            $initialLast = ($hasPreviousYear ? 1 : max(1, $startNumber)) - 1;+            DB::table('document_counters')->insertOrIgnore([+                'type' => $type, 'year' => $year, 'last_number' => $initialLast,+                'created_at' => now(), 'updated_at' => now(),+            ]);+             $counter = DocumentCounter::where('type', $type)                 ->where('year', $year)                 ->lockForUpdate()-                ->first();--            if (! $counter) {-                $hasPreviousYear = DocumentCounter::where('type', $type)->exists();-                $nextNumber = $hasPreviousYear ? 1 : max(1, $startNumber);-                DocumentCounter::create([-                    'type' => $type,-                    'year' => $year,-                    'last_number' => $nextNumber,-                ]);--                return $nextNumber;-            }+                ->firstOrFail();             $counter->last_number++;             $counter->save();
-    ```
+| ID | Severity | Area | Bukti (`file:baris` / keluaran) | Dampak nyata bagi bisnis | Perbaikan yang disarankan | Usaha |
+|---|---|---|---|---|---|---|
+| **T-01** | **Kritis** | Keamanan / UX / Routing | **FAKTA:** [routes/web.php:8](file:///home/paulustimothy/projects/Coba/ce_yuli/routes/web.php#L8) memakai `middleware('auth')`; [bootstrap/app.php:14](file:///home/paulustimothy/projects/Coba/ce_yuli/bootstrap/app.php#L14) tidak mengatur `redirectGuestsTo`. Hasil HTTP Kernel: `GET /admin/print/invoice/1`, `/admin/print/test-invoice`, dan `/admin/print/receipt?...` semua mengembalikan **HTTP 500** saat guest. [ReceiptPrintTest.php:138](file:///home/paulustimothy/projects/Coba/ce_yuli/tests/Feature/ReceiptPrintTest.php#L138) hanya memakai `getJson()` sehingga bug lolos. | Saat sesi Owner habis lalu klik "Cetak PDF" di tab baru, user disambut halaman Error 500 bukan halaman login (membingungkan & memicu log error palsu). | Tambahkan `redirectGuestsTo('/admin/login')` di `bootstrap/app.php` (atau pakai `Filament\Http\Middleware\Authenticate::class` pada group print) + tambahkan test `get()` biasa mengharapkan redirect 302 ke `/admin/login`. *(Patch di bawah)* | S |
+| **T-02** | **Kritis** | Operasional / Backup | **FAKTA:** `env()` dipanggil langsung di luar `config/`: [BackupService.php:80](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/BackupService.php#L80) (`BACKUP_EXTRA_PATH`), `:149` (`BACKUP_MYSQLDUMP_PATH`), `:639` (`BACKUP_MYSQL_PATH`), `:644` (`BACKUP_MYSQLDUMP_PATH`). | Jika `php artisan config:cache` dijalankan di produksi, `env()` mengembalikan `null` sehingga `mysqldump` gagal dijalankan (bila path kustom dipakai) dan `BACKUP_EXTRA_PATH` diam-diam tidak disalin — backup off-site berhenti tanpa disadari. | Pindahkan ke `config/backup.php` dan ganti semua `env(...)` di `BackupService` menjadi `config('backup.*')`. *(Patch di bawah)* | S |
+| **T-03** | **Kritis** | Integritas / Perhitungan | **FAKTA:** [ReportService.php:665-675](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/ReportService.php#L665-L675) fallback ke perkalian integer saat `bcdiv` tidak ada; `composer.json` tidak mencantumkan `ext-bcmath`. Di PHP lokal (`extension_loaded('bcmath') = NO`), `allocateLineDiscounts` dengan subtotal Rp 10 miliar & diskon Rp 4 miliar **CRASH**: `TypeError: intdiv(): Argument #1 ($num1) must be of type int, float given`. | Di server lokal non-Docker tanpa `php8.3-bcmath`, laporan laba / ekspor Excel untuk faktur bernilai besar (> Rp 3 miliar dengan diskon besar) langsung Error 500. | Tambahkan `"ext-bcmath": "*"` di `composer.json` dan/atau pastikan `php8.3-bcmath` terpasang di panduan instalasi lokal. (Sangat jarang untuk sparepart eceran, tapi tetap crash fatal pada instalasi tanpa `bcmath`.) | S |
+| **T-04** | **Kritis** | Performa / Operasional (Docker) | **FAKTA:** Benchmark DomPDF faktur **200 baris**: **2.271,4 ms, 14 halaman, peak memory 140,5 MB** (1 baris: 962,3 KB, 56,5 MB). [Dockerfile](file:///home/paulustimothy/projects/Coba/ce_yuli/Dockerfile) memakai `php:8.3-apache` tanpa file `php.ini` kustom (default PHP: `memory_limit = 128M`, `max_execution_time = 30`, `upload_max_filesize = 2M`, `post_max_size = 8M`, `expose_php = On`). | Cetak faktur panjang (200 baris) langsung **OOM / HTTP 500** di container produksi, upload file restore `.sql` > 2 MB dari UI gagal, dan backup/import sinkron terkena timeout 30 detik. | Tambahkan `docker/php.ini` (`memory_limit = 256M`/`512M`, `upload_max_filesize = 64M`, `post_max_size = 64M`, `expose_php = Off`, OPcache tuning produksi) + sederhanakan nested `<table>` di [invoice.blade.php](file:///home/paulustimothy/projects/Coba/ce_yuli/resources/views/pdf/invoice.blade.php) untuk menekan RAM DomPDF. | S |
+| **T-05** | **Tinggi** | Keamanan / Dependency | **FAKTA:** Output `composer audit`: (1) **`openspout/openspout` 4.33.0 — HIGH** (`GHSA-84qc-g7hh-cwgg`, affected `>=3.4.0,<=5.16.0`: *ODS/XLSX readers unbounded attributes cause DoS*); (2) **`league/commonmark` — MEDIUM** (`GHSA-3jp3-hwvj-8g9p`, affected `<2.11.1`: *~32 KB Markdown exhausts 128M memory_limit*). Catatan mitigasi: aplikasi saat ini hanya memakai OpenSpout sebagai *Writer*, bukan *Reader*. | Risiko DoS jika dependency reader dipakai atau jika ada input Markdown diproses oleh paket internal (Filament/Laravel mail/notifications). | Upgrade `league/commonmark` ke `>=2.11.1` dan `openspout/openspout` ke versi patch (`>5.16.0` bila tersedia dan kompatibel, atau pantau rilis v4/v5) lalu jalankan ulang test suite + `composer audit`. | S |
+| **T-06** | **Tinggi** | Integritas / Operasional (DB Drift) | **FAKTA:** Tabel `ce_yuli.migrations` berisi `2026_12_22_163140_create_invoice_receipts_table` dan tabel `ce_yuli.invoice_receipts` ada (`AUTO_INCREMENT=2`), tetapi file migrasinya **tidak ditemukan** di `database/migrations/`. Sementara `ce_yuli_review` belum menjalankan migrasi `2026_12_18_221339_remove_two_factor_columns_from_users_table` dan tidak memiliki 2 indeks dari versi terbaru `add_performance_indexes`. | Skema DB lokal tidak sama dengan kode di repo; sulit direproduksi/di-rollback, dan uji performa sebelumnya berisiko menyesatkan karena indeks berbeda. | Audit isi `ce_yuli.invoice_receipts`: putuskan apakah fitur Tanda Terima persisten dipertahankan (commit migrasinya) atau dihapus bersih (`DROP` setelah backup). Jangan jalankan `migrate:fresh` pada DB berisi data asli. | S |
+| **T-07** | **Tinggi** | Aturan Bisnis (Discrepancy) | **FAKTA:** Klaim user *"Faktur Cash otomatis Lunas"*. Kode di [DocumentTransitionService.php:341-421](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/DocumentTransitionService.php#L341-L421) **tidak** otomatis melunasi Faktur Cash (uji nyata: `invC_payment_status = belum_lunas` dengan `payment_type = cash`). [README.md:9](file:///home/paulustimothy/projects/Coba/ce_yuli/README.md#L9) secara eksplisit menyatakan Faktur Cash tetap `belum_lunas` dan dilunasi manual. | Jika Owner/kasir berasumsi Cash = otomatis Lunas, laporan piutang membengkak oleh transaksi tunai yang lupa diinput pembayarannya. | Konfirmasi tegas ke Owner sebelum go-live. Jika memang harus manual (praktik bagus untuk kontrol kas), revisi SOP kasir; jika harus otomatis lunas, ubah `issueInvoice()` agar mencatat `Payment` tunai otomatis dalam transaksi yang sama. | S |
+| **T-08** | **Tinggi** | Performa / Skalabilitas | **FAKTA (500k faktur / 2M item / 3M mutasi):** Dashboard cold load **~14,8 detik**, warm cache masih **~5,6 detik** karena [InvoicePaymentBreakdownChartWidget.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Widgets/InvoicePaymentBreakdownChartWidget.php) (**2.485,4 ms**, uncached) dan [OverdueInvoicesWidget.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Widgets/OverdueInvoicesWidget.php) (**3.137,3 ms**, `rows=246.870`, `Using filesort`). [SalesAndPaymentsChartWidget.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Widgets/SalesAndPaymentsChartWidget.php) cold **2.963,0 ms** (EXPLAIN memilih `invoices_status_payment_status_index`, bukan `invoices_status_date_index`). Nav badge unpaid cold **3.265,0 ms**. | Di atas ~100k–200k faktur, halaman dashboard dan navigasi mulai terasa lambat/freeze tiap kali cache expire (setiap 60 detik atau tiap ada transaksi baru yang memanggil `DashboardCache::forget()`!). | (1) Cache `InvoicePaymentBreakdownChartWidget` + pakai `simplePaginate`/batasi `OverdueInvoicesWidget` dengan indeks tepat `(status, payment_type, payment_status, due_date)`; (2) Perbaiki indeks `invoices` agar grafik 6 bulan covering `(status, date, total)` tanpa scan 247k baris; (3) Ubah `DashboardCache::forget()` agar tidak menghapus semua agregat berat tiap simpan item/faktur — gunakan TTL 5 menit + tombol refresh manual atau summary table harian. | M |
+| **T-09** | **Tinggi** | Performa / Pencarian | **FAKTA (100k item / 500k faktur):** `Items LIKE '%FILTER%'` + COUNT = **3.044,4 ms** (vs prefix `SP-0500%` = **2,2 ms**, 1.384x lebih cepat). `Invoices LIKE '%PELANGGAN 12345%'` + COUNT = **4.394,8 ms**. `Item::searchSelectOptions('005000')` (no-match) = **222,5 ms**. Selain itu [CustomerResource.php:66](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Resources/CustomerResource.php#L66), [ReceiptPrintPage.php:96](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Pages/ReceiptPrintPage.php#L96), dan [StockInResource.php:61](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Resources/StockInResource.php#L61) memakai **`->preload()`** (20k pelanggan = **673 KB JSON / +10 MB RAM per buka form!**). | Saat kasir/owner mengetik di form faktur atau mencari item/pelanggan di skala besar, UI terasa macet 3–4 detik dan tiap buka halaman form mengirim 673 KB HTML/JSON pelanggan. | (1) Hapus `->preload()` pada `CustomerResource::selectField()`, `ReceiptPrintPage`, dan `StockInResource`, ganti async search (`getSearchResultsUsing`, `limit(50)`); (2) Tambahkan `FULLTEXT INDEX` pada `(code, name, alt_code, vehicle_model)` di `items` (atau prefix search default untuk kode) dan `(number, customer_name)` di `invoices`; (3) Aktifkan `->paginationPageOptions([10, 25, 50])` + `simplePaginate()` atau `deferLoading()` pada tabel besar. | M |
+| **T-10** | **Tinggi** | Performa / Memori | **FAKTA:** (1) [ReportService.php:149](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/ReportService.php#L149) `receivablesReport()` memuat **150.000 faktur ke RAM**: **11.823,8 ms, +412 MB RAM (peak 532,5 MB)**. (2) [ReportService.php:24](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/ReportService.php#L24) `stockReport(false)` memuat 98k item: **4.526,8 ms, +56 MB RAM**. (3) `exportExcel('profit', 1 bulan ~16k baris)` = **+48 MB RAM**. (4) [InitialStockImportService.php:40](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/InitialStockImportService.php#L40) + [ImportInitialStockPage.php:49](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Pages/ImportInitialStockPage.php#L49) memuat file Excel penuh via `PhpSpreadsheet` dan menyimpan semua baris di `public array $previewRows` (**10k baris = +134 MB RAM & 2,59 MB JSON Livewire**; 100k baris berisiko OOM > 1,3 GB). | Ekspor laporan piutang/laba besar atau import Excel stok awal puluhan ribu baris langsung meledakkan `memory_limit` PHP dan membuat tab browser beku. | (1) Stream `ReportService::exportExcel()` langsung dengan `cursor()`/`chunkById()` (jangan panggil `*Report()` array penuh!); (2) Ganti parser import Excel ke streaming **OpenSpout** (setelah di-patch!) atau CSV streaming, batasi pratinjau UI ke maks 100 baris pertama (simpan file/staging di disk atau tabel temp, bukan `public $previewRows`), proses import via Queue/CLI batch insert. | L |
+| **T-11** | **Tinggi** | Operasional / Backup | **FAKTA:** 1 file SQL di skala target berukuran **859,3 MB** (10,4 detik). Dengan default `backup_keep_count = 30`, butuh **~25,8 GB disk** (host review hanya sisa **13 GB**!). Selain itu: (a) backup dijalankan **sinkron di Livewire HTTP request** ([BackupPage.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Pages/BackupPage.php), [BackupAlertWidget.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Widgets/BackupAlertWidget.php)); (b) file `.sql` tidak dikompresi (`gzip`); (c) izin file lokal `-rw-rw-r--` (`0664`, world-readable); (d) di [compose.yaml](file:///home/paulustimothy/projects/Coba/ce_yuli/compose.yaml), `scheduler` jalan sebagai `root` sementara Apache worker `www-data` sehingga file backup/log yang dibuat scheduler berpotensi tak bisa dihapus/dirotasi oleh container `app`; (e) tidak ada off-site backup terkonfigurasi (`BACKUP_EXTRA_PATH` kosong). | Disk cepat penuh (mematikan MySQL), timeout HTTP saat backup manual dari UI, file backup sensitif bisa dibaca user OS lain, dan kegagalan permission saat rotasi. | Kompres output `mysqldump` dengan `gzip` (biasanya menyusut ~80–85% -> ~150 MB), set `chmod 0600`, jalankan backup manual lewat Queue job / background command, jalankan container `scheduler` sebagai user `www-data` (atau samakan `UID/GID`), dan wajibkan salinan ke drive eksternal/cloud terenkripsi. | M |
+| **T-12** | **Tinggi** | Keamanan | **FAKTA:** [User.php:42-45](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Models/User.php#L42-L45): `return ($this->role ?? 'owner') === 'owner';` (fail-open). Juga 2FA dihapus pada migrasi `2026_12_18_221339_remove_two_factor_columns_from_users_table.php` (terkonfirmasi di `ProductionHardeningTest.php:50`). | Bila kolom `role` pernah bernilai `null` saat fitur multi-user ditambah atau impor user bermasalah, akun tersebut otomatis dianggap **Owner** penuh (akses backup, restore, pengaturan, keuangan). Tanpa 2FA, kebocoran password tunggal = kontrol penuh termasuk restore SQL arbitrer. | Ubah menjadi fail-closed `return $this->role === 'owner';` *(Patch di bawah)*. Pertimbangkan mengaktifkan kembali 2FA terutama jika aplikasi di-host online. | S |
+| **T-13** | **Tinggi** | Integritas / Audit | **FAKTA (uji nyata):** `Invoice::delete()` pada status `terbit` **ditolak**, tetapi `Invoice::update(['total' => 1])` dan `InvoiceItem::update(['quantity' => 99])` **berhasil mengubah data terbit**. `ActivityLog::delete()` juga **berhasil menghapus jejak audit**. Tidak ada guard `updating` pada model dokumen non-draft/line item, dan tidak ada `deleting`/`updating` guard pada `ActivityLog`. Selain itu `EditItem` tidak mencatat perubahan `cost_price`/`sell_price` ke `ActivityLog`, dan `CompanySettingsPage::save()` tidak mencatat diff nilai lama/baru. | Celah jika suatu saat ada bug baru, script tinker, atau endpoint API baru: angka faktur terbit dan riwayat audit bisa termodifikasi diam-diam. Harga jual/modal diubah manual oleh Owner/admin juga tidak meninggalkan histori siapa-kapan-berapa. | Tambahkan `static::updating` guard pada `HasDocumentLifecycle` (izinkan hanya transisi yang sah seperti `payment_status`/`paid_amount`/`void_*`), guard `updating`/`deleting` pada `*Item` saat induk bukan `draft`, guard append-only pada `ActivityLog`, dan log perubahan `cost_price`/`sell_price` di `EditItem` + diff di `CompanySettingsPage`. | M |
+| **T-14** | **Sedang** | Keamanan | **FAKTA:** [CompanySettingsPage.php:139](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Pages/CompanySettingsPage.php#L139) menerima teks bebas untuk `backup_extra_path` tanpa validasi apakah path berada di dalam `public_path()` (mis. `/var/www/html/public/backups`) atau path sistem sensitif. | Salah ketik atau penyalahgunaan akun Owner bisa mengarahkan salinan backup `.sql` ke folder publik web server sehingga seluruh database (pelanggan, harga modal, hash password) bisa diunduh tanpa login! | Tolak `backup_extra_path` yang berada di dalam `public_path()`/`base_path('public')`, tolak `..`, atau pindahkan konfigurasi lokasi backup hanya ke `.env` / `config/backup.php` (bukan input UI). | S |
+| **T-15** | **Sedang** | Bisnis / UX / PDF | **FAKTA:** (1) [receipt.blade.php:48-50](file:///home/paulustimothy/projects/Coba/ce_yuli/resources/views/pdf/receipt.blade.php#L48-L50) meng-hardcode kota **`"Jakarta Pusat"`** dua kali; (2) [PdfPrintController.php:98-140](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Http/Controllers/PdfPrintController.php#L98-L140) mengambil nomor `TT-...` langsung dari query string GET (bisa di-spoof) dan tidak ada tabel `receipts` aktif di kode sehingga Tanda Terima tak bisa dicetak ulang dari riwayat; (3) Tanda Terima memakai `total` penuh walau faktur `sebagian` (berisiko salah tagih bila tidak dimaksudkan sebagai Tukar Faktur awal); (4) `invoice.blade.php` tidak menampilkan NPWP, tidak menampilkan baris DPP saat diskon aktif, tetap mencetak `"PPN 11% Rp 0"` saat PPN mati, dan tidak ada nomor halaman `Hal X dari Y`. | Cetakan terlihat salah kota jika kantor di luar Jakarta, nomor tanda terima bisa diketik bebas lewat URL, dan klien bingung melihat `PPN 11% Rp 0` pada faktur non-PPN atau total penuh pada faktur yang sudah dibayar sebagian. | Tambah kolom `company_city` di `settings`, simpan `invoice_receipts` resmi di DB (sinkronkan dengan temuan T-06) sehingga PDF hanya mengambil berdasarkan ID/token, konfirmasi aturan Tukar Faktur vs sisa tagihan ke akuntan, dan rapikan label `Non-PPN`/DPP/NPWP/nomor halaman PDF. | M |
+| **T-16** | **Sedang** | Performa / Indeks DB | **FAKTA:** Indeks duplikat (strict left-prefix) ditemukan di `ce_yuli`: (a) `payments_is_void_payment_date_index` `(is_void, payment_date)` duplikat dari `payments_void_date_amount_idx` `(is_void, payment_date, amount)`; (b) `invoices_status_payment_status_index` `(status, payment_status)` duplikat dari `invoices_status_pay_type_due_idx` `(status, payment_status, payment_type, due_date)`. Indeks `stock_movements` **429 MB** (lebih besar dari data **366 MB**). | Memperlambat setiap `INSERT`/`UPDATE` dan memperbesar ukuran DB serta durasi backup/restore tanpa manfaat query. | Buat migrasi drop indeks duplikat, tambah `(status, date, dpp, ppn_amount, total)` (atau evaluasi per query EXPLAIN), dan siapkan strategi arsip/partisi tahunan untuk `stock_movements` bila melewati > 5 juta baris. | S |
+| **T-17** | **Sedang** | Kualitas Test | **FAKTA:** [MySqlDocumentNumberConcurrencyTest.php:28](file:///home/paulustimothy/projects/Coba/ce_yuli/tests/Feature/MySqlDocumentNumberConcurrencyTest.php#L28) memanggil `base_path('review-tmp/concurrent_worker.php')` yang merupakan file skrip review di luar `tests/`. [BackupHardeningTest.php](file:///home/paulustimothy/projects/Coba/ce_yuli/tests/Feature/BackupHardeningTest.php) hanya menguji restore round-trip SQLite, bukan MySQL, dan menulis file temp ke `review-tmp/`. | Di CI atau clone repo bersih tanpa folder `review-tmp/`, test konkurensi MySQL langsung gagal. Regresi spesifik `mysqldump`/`mysql` juga tidak terlindungi test otomatis. | Pindahkan helper worker ke `tests/Support/` dan tambahkan test round-trip MySQL serta test unauth `get()` redirect `/admin/login`. | S |
+| **T-18** | **Sedang** | Operasional / Offline LAN | **FAKTA:** [AdminPanelProvider.php:49](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Providers/Filament/AdminPanelProvider.php#L49) memakai `->font('Plus Jakarta Sans')` yang default-nya memakai `BunnyFontProvider` (`https://fonts.bunny.net/...`). | Pada server lokal kantor tanpa internet / firewall ketat, browser mengalami loading lambat/timeout menunggu font eksternal di setiap halaman. | Self-host font lokal (`LocalFontProvider`) atau gunakan font sistem (`->font('system-ui')` / Vite asset). | S |
+| **T-19** | **Sedang** | Integritas / Validasi | **FAKTA:** [StockService.php:63](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/StockService.php#L63) `reconcile(true)` menghitung agregat semua item tanpa lock lalu `$item->update(['current_stock' => $ledger])` satu per satu (berisiko menimpa mutasi stok yang terjadi bersamaan). [InvoiceCalculatorService.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/InvoiceCalculatorService.php) tidak menolak qty negatif (diuji: `-2 x 10.000 => sub=-20.000`). Form [InvoiceResource.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Resources/InvoiceResource.php) & [QuotationResource.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Resources/QuotationResource.php) belum memvalidasi `due_date >= date`, `valid_until >= date`, `ppn_rate` 0–100, `discount_value <= 100` (saat persen). [InitialStockImportService.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/InitialStockImportService.php) `parseDecimal('1.000')` menghasilkan `1.0`, bukan `1000`, dan `parseInt('1,000.50')` gagal. | Risiko data korup saat `stock:reconcile --fix` dijalankan di jam operasional, atau salah input tanggal jatuh tempo / format angka impor yang tidak terdeteksi. | Kunci baris item + hitung ulang saldo per item di dalam transaksi saat `--fix` (atau jalankan saat maintenance mode), validasi tanggal & persen di form & service, dan perketat parser angka impor + tampilkan peringatan format ribuan/desimal. | M |
+| **T-20** | **Sedang** | Operasional / Hosting & Deploy | **FAKTA:** [Dockerfile](file:///home/paulustimothy/projects/Coba/ce_yuli/Dockerfile) tidak menjalankan `config:cache`, `route:cache`, `view:cache`, tidak memiliki `HEALTHCHECK`, tidak mengatur `opcache` produksi, dan tidak mengatur `USER`. [SecurityHeadersMiddleware.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Http/Middleware/SecurityHeadersMiddleware.php) tidak menyetel `Content-Security-Policy` atau `Permissions-Policy`. `.env` lokal memakai `LOG_STACK=single` (tanpa rotasi), `APP_DEBUG=true`, `SESSION_ENCRYPT=false`. [composer.json](file:///home/paulustimothy/projects/Coba/ce_yuli/composer.json) memuat `maatwebsite/excel` yang tidak terpakai (hanya transitive `PhpOffice\PhpSpreadsheet`). | Performa PHP lebih lambat tanpa OPcache/cache route/view; disk bisa terisi oleh `laravel.log` tunggal jika hosting lokal lupa mengganti ke `daily`; attack surface lebih besar dari paket tak terpakai. | Tambah `config/route/view:cache` (setelah T-02 beres!), `HEALTHCHECK` `/up`, konfigurasi `opcache` & `php.ini`, rotasi log `daily`, dan ganti `maatwebsite/excel` langsung dengan `phpoffice/phpspreadsheet` (atau hapus keduanya jika pindah ke OpenSpout). | M |
+| **T-21** | **Sedang** | Kelengkapan Backup | **FAKTA:** [BackupService.php:677](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/BackupService.php#L677) `datasetDefinitions()` untuk CSV/Excel hanya mengekspor 9 header/tabel ringkas; **tidak mengekspor** `invoice_items`, `delivery_note_items`, `quotation_items`, `stock_in_items`, `stock_adjustments`, `document_counters`, `settings`, `users`, `activity_logs`, serta kolom `cost_price_snapshot` & diskon. | Bila Owner mengira file CSV/Excel cukup sebagai backup pemulihan bencana (bukan hanya SQL), detail barang tiap faktur dan histori HPP akan hilang permanen. | Beri label jelas di UI bahwa CSV/Excel adalah **"Arsip/Ringkasan Baca-Manusia (bukan backup restore penuh)"** dan pastikan hanya SQL yang diandalkan untuk disaster recovery. | S |
+| **T-22** | **Rendah** | Integritas / Kode | **FAKTA:** Hampir semua model (`Invoice`, `Item`, `Payment`, `Setting`, dll.) memakai `$guarded = ['id']`; `DocumentNumberService` memakai `start_number` hanya pada tahun paling awal (`$hasPreviousYear ? 1 : ...`), sementara teks di [CompanySettingsPage.php:103](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Pages/CompanySettingsPage.php#L103) menulis *"dipakai saat counter tahun baru belum berjalan"*; [Terbilang.php:15](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Helpers/Terbilang.php#L15) error `TypeError` pada `PHP_INT_MIN`; [ActivityLogResource.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Resources/ActivityLogResource.php) filter aksi belum memuat `approve`, `reject`, `convert`, `cetak`; [BackupService.php:208](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/BackupService.php#L208) `restoreSql()` tidak menghapus `DEFINER=` bila pindah user/host MySQL; [DocumentTransitionService.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Services/DocumentTransitionService.php) `convertDeliveryNoteToInvoice()` memakai `keyBy('item_id')` sehingga item duplikat dari penawaran hanya memakai harga baris terakhir; `resources/views/vendor/filament-widgets/chart-widget.blade.php` meng-override view vendor (beban upgrade Filament 5); status dokumen masih string mentah (belum PHP Enum); `CSV/Excel` tidak memitigasi *formula injection* (`=`, `+`, `-`, `@`). | Beban pemeliharaan jangka panjang, risiko salah paham teks pengaturan nomor, potensi masalah minor saat migrasi hosting online atau upgrade Filament. | Rapikan `$fillable`, tambah PHP Enum `DocumentStatus`/`PaymentStatus`/`PaymentType`, perbaiki copywriting `CompanySettingsPage`, tambah guard `PHP_INT_MIN`, lengkapi filter `ActivityLogResource`, sanitasi sel diawali `=+-@` pada ekspor CSV/Excel. | M |
+| **T-23** | **Rendah** | UX / Efisiensi Form | **FAKTA:** [InvoiceResource.php](file:///home/paulustimothy/projects/Coba/ce_yuli/app/Filament/Resources/InvoiceResource.php) memasang `->live()` pada `Repeater::make('items')`, lalu `invoice_summary` memanggil `calculateFormTotals($get)` dua kali (`state` + `helperText`) dan `belowCostWarnings($get('items'))` query ke DB pada tiap blur/perubahan baris. | Pada faktur puluhan–ratusan baris, tiap edit angka memicu roundtrip Livewire lambat & query ekstra ke tabel `items`. | Memoize hasil perhitungan/warning per request Livewire atau kurangi `live()` pada repeater besar (pakai kalkulasi saat tambah/blur harga saja atau Alpine di sisi klien untuk subtotal preview). | S |
 
-    1.  Gunakan `INSERT IGNORE INTO document_counters (type, year, last_number, ...) VALUES (?, ?, ?, ...)` terlebih dahulu sebelum `SELECT ... FOR UPDATE`, agar baris pasti ada dan InnoDB hanya mengunci baris tersebut (tanpa gap-lock deadlock).
-    2.  Tambahkan kolom generated/stored `doc_year SMALLINT GENERATED ALWAYS AS (YEAR(date)) STORED` dan `UNIQUE INDEX (doc_year, number)` pada `invoices`, `delivery_notes`, `quotations`, `stock_ins`.
+### Contoh Patch / Diff yang Disarankan (TIDAK Diterapkan ke Project)
 
-- **Estimasi Usaha:** **M**
+**Patch 1 — Perbaikan T-01 (HTTP 500 `/admin/print/*` saat guest):**
+```diff
+--- a/bootstrap/app.php
++++ b/bootstrap/app.php
+@@ -15,6 +15,7 @@
+         $middleware->trustProxies(
+             at: env('TRUSTED_PROXIES') ?: null,
+             headers: Request::HEADER_X_FORWARDED_PROTO,
+         );
++        $middleware->redirectGuestsTo('/admin/login');
+         $middleware->append(SecurityHeadersMiddleware::class);
+     })
+```
 
----
+**Patch 2 — Perbaikan T-02 (`env()` di luar `config/`):**
+```diff
+--- /dev/null
++++ b/config/backup.php
+@@ -0,0 +1,8 @@
++<?php
++
++return [
++    'mysqldump_path' => env('BACKUP_MYSQLDUMP_PATH', 'mysqldump'),
++    'mysql_path' => env('BACKUP_MYSQL_PATH', ''),
++    'extra_path' => env('BACKUP_EXTRA_PATH', ''),
++];
+```
+```diff
+--- a/app/Services/BackupService.php
++++ b/app/Services/BackupService.php
+@@ -77,7 +77,7 @@
+             $extraCopied = false;
+-            $extraDir = trim((string) ($setting->backup_extra_path ?: env('BACKUP_EXTRA_PATH', '')));
++            $extraDir = trim((string) ($setting->backup_extra_path ?: config('backup.extra_path', '')));
+@@ -146,7 +146,7 @@
+-        $mysqldump = env('BACKUP_MYSQLDUMP_PATH', 'mysqldump');
++        $mysqldump = (string) config('backup.mysqldump_path', 'mysqldump');
+@@ -636,12 +636,12 @@
+     private function resolveMysqlClientBinary(): string
+     {
+-        $configured = trim((string) env('BACKUP_MYSQL_PATH', ''));
++        $configured = trim((string) config('backup.mysql_path', ''));
+         if ($configured !== '') {
+             return $configured;
+         }
+ 
+-        $mysqldump = trim((string) env('BACKUP_MYSQLDUMP_PATH', 'mysqldump'));
++        $mysqldump = trim((string) config('backup.mysqldump_path', 'mysqldump'));
+```
 
-### **3\. \[REV-03\] Tinggi · Keamanan & Otorisasi · Akses Non-Owner Tembus Dashboard, Kartu Stok & Bulk Delete Policy**
+**Patch 3 — Perbaikan T-12 (`User::isOwner()` fail-closed):**
+```diff
+--- a/app/Models/User.php
++++ b/app/Models/User.php
+@@ -41,6 +41,6 @@
+     public function isOwner(): bool
+     {
+-        return ($this->role ?? 'owner') === 'owner';
++        return $this->role === 'owner';
+     }
+```
 
-- **Bukti (FAKTA):**
-    - `app/Policies/StockMovementPolicy.php` **tidak ditemukan**.
-    - User.php:37-40: `canAccessPanel()` mengizinkan `['owner', 'admin', 'gudang', 'sales']`.
-    - AdminPanelProvider.php:26-79: tidak mengaktifkan `->strictAuthorization()`. Sesuai helpers.php:60-93, jika policy atau method policy tidak ada dan strict mode mati, Filament mengembalikan `Response::allow()`.
-    - BaseOwnerPolicy.php:8-34: tidak mendefinisikan `deleteAny`, `forceDelete`, `forceDeleteAny`, `restore`, `restoreAny`, `replicate`.
-    - 5 widget dashboard (`OwnerStatsWidget`, `SalesAndPaymentsChartWidget`, `InvoicePaymentBreakdownChartWidget`, `RecentInvoicesWidget`, `OverdueInvoicesWidget`) tidak mengimplementasikan `canView()`.
-    - Uji langsung di `ce_yuli_review` sebagai user `role = 'sales'`:
-        - `GET /admin` → **HTTP 200** (melihat seluruh omzet, pembayaran, piutang, stok menipis).
-        - `GET /admin/stock-movements` → **HTTP 200** (melihat harga modal dan mutasi stok).
-        - `StockMovementResource::canDelete(...)` → **`true`**; `InvoiceResource::canDeleteAny()` → **`true`**.
-- **Dampak Nyata bagi Bisnis:** Saat ini Owner tunggal masih aman, tetapi begitu akun `sales`/`gudang`/`admin` ditambahkan (padahal `User::canAccessPanel()` sudah membolehkannya), staf bisa langsung melihat omzet, piutang, harga modal di Kartu Stok, dan celah bulk action terbuka jika ditambahkan.
-- **Perbaikan yang Disarankan (REKOMENDASI):**
+**Patch 4 — Perbaikan T-03 (deklarasi `ext-bcmath`):**
+```diff
+--- a/composer.json
++++ b/composer.json
+@@ -10,6 +10,7 @@
+     "require": {
+         "php": "^8.3",
++        "ext-bcmath": "*",
+         "barryvdh/laravel-dompdf": "^3.1",
+```
 
-    ```
-    diff--- a/app/Policies/BaseOwnerPolicy.php+++ b/app/Policies/BaseOwnerPolicy.php@@ -31,4 +31,11 @@     public function delete(User $user, Model $model): bool     {         return $user->isOwner();     }++    public function deleteAny(User $user): bool { return false; }+    public function forceDelete(User $user, Model $model): bool { return false; }+    public function forceDeleteAny(User $user): bool { return false; }+    public function restore(User $user, Model $model): bool { return false; }+    public function restoreAny(User $user): bool { return false; }+    public function replicate(User $user, Model $model): bool { return false; } }
-    ```
-
-    1.  Buat `StockMovementPolicy` (extend `BaseOwnerPolicy` dengan `create/update/delete` = `false`).
-    2.  Tambahkan `deleteAny`, `forceDelete`, `forceDeleteAny`, `restore`, `restoreAny`, `replicate` pada `BaseOwnerPolicy`.
-    3.  Aktifkan `->strictAuthorization()` di `AdminPanelProvider` atau batasi `User::canAccessPanel()` hanya `isOwner()` sampai fase multi-role siap, serta tambahkan `canView(): bool` pada seluruh widget dashboard.
-
-- **Estimasi Usaha:** **S**
-
----
-
-### **4\. \[REV-04\] Tinggi · Performa · Indeks Hilang, `whereDate()` Anti-Pattern & Pencarian `LIKE '%...%'` pada Jutaan Baris**
-
-- **Bukti (FAKTA):**
-    - Hasil `information_schema.STATISTICS` di `ce_yuli_review`: tidak ada index pada `invoices.date`, `invoices.due_date`, `invoices.customer_name`, `stock_ins.date`, `payments.payment_date`, `payments.is_void`, `stock_movements(movement_date, id)`, maupun `items(is_active, min_stock, current_stock)`.
-    - Penggunaan `->whereDate(...)` pada kolom bertipe `DATE` di OwnerStatsWidget.php:27-74, SalesAndPaymentsChartWidget.php:83-96, OverdueInvoicesWidget.php:29, InvoiceResource.php:71,278, dan ReportService.php:52-53,232-275,344-565.
-    - Hasil `EXPLAIN` nyata di `ce_yuli_review`:
-        - `Items lowStock count`: `type=ALL`, `key=NULL`, `rows=99.340` (dipanggil di **setiap halaman admin** via ItemResource.php:40-45).
-        - `Invoices overdue whereDate(due_date)`: `type=ALL`, `key=NULL`, `rows=98.854` (dipanggil di **setiap halaman admin** via InvoiceResource.php:66-75).
-        - `Payments monthly sum whereDate()`: `type=ALL`, `key=NULL`, `rows=79.920`.
-        - `Report paginate: profit_invoice (1 tahun)`: `fromSub` + dependent subquery (ReportService.php:377-389) memakan **3.961,6 ms** (3,96 detik) pada 100k faktur.
-        - `ListStockMovements search('Faktur S-50000')`: correlated `EXISTS` + `LIKE '%...%'` + `COUNT(*)` (StockMovementResource.php:54-84) memakan **9.815,3 ms** (9,8 detik) pada 600k baris (ekstrapolasi 3 juta baris: ~49 detik).
-        - `SalesAndPaymentsChartWidget (6_months)`: menarik seluruh model `Invoice` & `Payment` 6 bulan ke PHP (SalesAndPaymentsChartWidget.php:82-104) → **1.456,4 ms** dan **+50,00 MB RAM** pada 100k faktur (pada 500k faktur akan menghabiskan ratusan MB RAM per buka dashboard).
-- **Dampak Nyata bagi Bisnis:** Halaman admin terasa melambat di setiap klik (karena navigation badge scan tabel besar), dashboard dan laporan laba 1 tahun lambat atau timeout saat data mendekati ratusan ribu baris, dan pencarian di Kartu Stok membeku ~10–50 detik.
-- **Perbaikan yang Disarankan (REKOMENDASI):**
-    1.  Ganti semua `whereDate('col', op, $date)` menjadi `where('col', op, $date)` karena kolom sudah bertipe `DATE`.
-    2.  Tambah composite index: `invoices(status, date)`, `invoices(status, payment_status, payment_type, due_date)`, `payments(is_void, payment_date)`, `stock_ins(status, date)`, `stock_movements(movement_date, id)`, `stock_movements(type, id)`, `items(is_active, min_stock, current_stock)`, serta `FULLTEXT(code, alt_code, name)` untuk `items`.
-    3.  Ubah `SalesAndPaymentsChartWidget` dan `OwnerStatsWidget` agar agregasi harian/bulanan memakai `GROUP BY` di SQL + `Cache::remember(..., 60)` (termasuk cache untuk `getNavigationBadge()` dan `Setting::current()` per-request).
-    4.  Untuk `paginateProfitInvoices()` di `ReportService`: paginate/ambil 25 `invoices` dulu sesuai sort non-HPP, atau pakai `LEFT JOIN` teragregasi berbatas tanggal, bukan `fromSub` tanpa limit.
-    5.  Untuk `ListStockMovements`: aktifkan `->deferLoading()` / `->paginated(...)` dengan `simplePaginate` (hindari `COUNT(*)` pada 3M baris), hapus `->searchable(['notes'])` / `item.name` wildcard `LIKE '%...%'` di tabel 3M baris dan arahkan pencarian per item lewat filter `SelectFilter('item_id')` + filter rentang tanggal default bulan berjalan.
-- **Estimasi Usaha:** **M–L**
-
----
-
-### **5\. \[REV-05\] Tinggi · Keamanan & Integritas Data · Mass Assignment `$guarded = ['id']` & Tanpa Model Immutability Guard**
-
-- **Bukti (FAKTA):**
-    - Seluruh model transaksi & master (Invoice.php:11, InvoiceItem.php:10, Item.php:13, DeliveryNote.php:11, Quotation.php:11, StockIn.php:11, Payment.php:10, StockMovement.php:11) memakai `protected $guarded = ['id']`.
-    - Tidak ditemukan model event `updating` maupun `deleting` pada `Invoice`, `InvoiceItem`, `DeliveryNote`, `DeliveryNoteItem`, `Quotation`, `QuotationItem`, `StockIn`, `StockInItem`, `StockMovement`, `StockAdjustment`, dan `Payment`.
-    - Uji langsung di `ce_yuli_review`: `$issuedInv->update(['total' => 12345])` berhasil mengubah total faktur yang sudah berstatus `terbit`!
-    - Pada InvoiceResource.php:113,127-151, `Hidden::make('delivery_note_id')` dan field item `disabled()->dehydrated()` tidak divalidasi ulang terhadap `DeliveryNoteItem` di dalam `DocumentTransitionService::issueInvoice()`.
-    - Pada ViewQuotation.php:41-50, aksi `approve`/`reject` melakukan `$this->record->update(['status' => ...])` langsung tanpa `lockForUpdate()`, tanpa cek kondisi balapan, dan tanpa `ActivityLog`.
-- **Dampak Nyata bagi Bisnis:** Perubahan via tinker/skrip/bug masa depan dapat mengubah angka faktur terbit, saldo stok `items.current_stock`, atau menghapus ledger `stock_movements` secara diam-diam tanpa jejak audit.
-- **Perbaikan yang Disarankan (REKOMENDASI):**
-    1.  Ganti `$guarded = ['id']` dengan `$fillable` eksplisit (keluarkan `current_stock`, `status`, `number`, `paid_amount`, `payment_status`, `cost_price_snapshot` dari mass assignment form).
-    2.  Tambahkan `booted()` immutability guard pada dokumen terbit/void (mengizinkan update hanya saat transisi resmi `draft -> terbit` / `terbit -> void` / update `paid_amount` oleh `PaymentService` via flag internal atau method eksplisit), dan blokir `delete` untuk dokumen non-draft, `StockMovement`, `StockAdjustment`, serta `Payment`.
-    3.  Kunci `delivery_note_id` (hapus `Hidden` yang mutable atau buat non-dehydrated saat edit) dan validasi kecocokan baris faktur vs `DeliveryNoteItem` di `issueInvoice()`.
-- **Estimasi Usaha:** **M**
-
----
-
-### **6\. \[REV-06\] Tinggi · Keamanan · Konfigurasi Produksi `.env`, Kerentanan Paket, & Ketiadaan Security Headers**
-
-- **Bukti (FAKTA):**
-    - .env:2-4,41: `APP_ENV=local`, `APP_DEBUG=true`, `SESSION_ENCRYPT=false`, `DB_PASSWORD=root`.
-    - routes/web.php & `php artisan route:list`: paket dev `laravel/boost` mendaftarkan endpoint `POST _boost/browser-logs` tanpa middleware auth (selama `require-dev` terpasang di lokal).
-    - `composer audit`: ditemukan **2 advisory**: `guzzlehttp/guzzle` (Severity: High, `GHSA-jxpx-53gf-mvvw`) dan `nette/php-generator` (Severity: Medium, `GHSA-mp5c-9gfw-hcpj`).
-    - Uji HTTP `/admin/login`: header `X-Frame-Options`, `X-Content-Type-Options`, `Content-Security-Policy`, `Referrer-Policy`, `Strict-Transport-Security` semuanya **kosong**.
-    - `resources/views/errors` tidak ditemukan (menggunakan error page bawaan Laravel).
-    - AdminPanelProvider.php: tidak ada dukungan 2FA opsional (`multiFactorAuthentication`), berbeda dari kebutuhan non-fungsional PRD bagian 10 ("2FA opsional").
-- **Dampak Nyata bagi Bisnis:** Jika aplikasi dijalankan di jaringan kantor atau dihosting dengan `APP_DEBUG=true` atau tanpa `--no-dev`, pesan error mengekspos kredensial database & APP_KEY; ketiadaan `X-Frame-Options`/`CSP` membuka risiko clickjacking bila nanti online.
-- **Perbaikan yang Disarankan (REKOMENDASI):**
-    1.  Saat deploy produksi: wajib `APP_ENV=production`, `APP_DEBUG=false`, `SESSION_ENCRYPT=true`, `composer install --no-dev --optimize-autoloader`, dan jalankan `composer update guzzlehttp/guzzle nette/php-generator` saat update dependensi diizinkan.
-    2.  Tambahkan middleware security headers (`X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`).
-- **Estimasi Usaha:** **S**
-
----
-
-### **7\. \[REV-07\] Sedang · Performa PDF · Cetak PDF 200 Baris Melebihi Target 3 Detik & Ukuran PDF ~1 MB per File**
-
-- **Bukti (FAKTA):**
-    - Hasil benchmark pada `ce_yuli_review`:
-        - Faktur 1 baris: **485,3 ms**, ukuran **985.656 byte (~986 KB)**.
-        - Faktur 200 baris: **4.636,4 ms (~4,64 detik)** — **gagal target PRD < 3 detik** — dengan puncak memori **148,50 MB**.
-    - Penyebab di invoice.blade.php:8,165-180: (a) `font-family: "Times New Roman", DejaVu Serif, serif` memicu DomPDF menanamkan subset/font `DejaVu Serif` (~980 KB per PDF); (b) setiap baris barang membuat 2 nested `<table>` untuk `Rp` dan angka (400 `<table>` tambahan pada 200 baris!).
-    - invoice.blade.php:56 menulis watermark `DIBATALKAN`, sedangkan PRD 7.6 L178 meminta watermark **`VOID`**.
-    - delivery_note.blade.php dan quotation.blade.php tidak menampilkan logo perusahaan meskipun `show_logo_on_print = true`.
-- **Dampak Nyata bagi Bisnis:** Faktur panjang (> 150–200 item) memakan waktu cetak > 4,6 detik dan menghabiskan RAM PHP; arsip PDF memakan disk 1 MB per dokumen (500.000 faktur jika disimpan = ~500 GB).
-- **Perbaikan yang Disarankan (REKOMENDASI):** Ganti nested `<table>` di kolom `H/Satuan` dan `Sub Total` dengan `float: left`/`text-align: right` atau 2 kolom `<td>` terpisah di tabel utama, gunakan font bawaan PDF `Times-Roman` jika tidak butuh karakter non-ASCII berat (atau aktifkan font subsetting DomPDF), serta samakan watermark ke `VOID` sesuai PRD.
-- **Estimasi Usaha:** **S**
-
----
-
-### **8\. \[REV-08\] Sedang · Integritas Data & Akuntansi · Bug Prorata Diskon `allocateLineDiscounts()` & Risiko Float**
-
-- **Bukti (FAKTA):**
-    - ReportService.php:607-639: saat beberapa baris kecil membulatkan diskon ke atas bersamaan, sisa negatif (`$diff`) hanya dibebankan ke 1 `$largestIdx` dan di-clamp `max(0, ...)`. Uji nyata: `allocateLineDiscounts([1, 1, 1, 1], 4, 2)` mengembalikan `[0, 1, 1, 1]` dengan **total diskon = 3 (seharusnya 2)**, sehingga total laba per item berselisih Rp1 dengan total laba per faktur.
-    - Item.php:20-21, InvoiceItem.php:22, StockService.php:27, InvoiceCalculatorService.php:9-40: seluruh kuantitas desimal (`decimal(12,3)`) dan `ppn_rate` (`decimal(5,2)`) di-cast ke `float` PHP. Terverifikasi pada `1.005 * 100` menghasilkan float mentah `100.49999999999998579` dan `19.99 * 100 = 1998.99999999999977263` (PHP 8.3 `round()` kebetulan mengoreksi hingga 1e-14 untuk kasus sederhana, tetapi aritmetika berantai atau penjumlahan berulang di `StockService::reconcile()` rawan float drift).
-- **Dampak Nyata bagi Bisnis:** Laporan laba per item bisa tidak cocok persis dengan laporan laba per faktur untuk faktur berdiskon banyak baris kecil; kalkulasi kuantitas pecahan berulang berisiko error pembulatan mikro.
-- **Perbaikan yang Disarankan (REKOMENDASI):** Distribusikan sisa `$diff` pada `allocateLineDiscounts()` secara iteratif ke baris dengan kapasitas (`0 <= val <= sub_total`), dan konversi kuantitas desimal 3 angka ke integer millesimal (`qty * 1000`) atau gunakan `bcmath` untuk perkalian/pembulatan deterministik.
-- **Estimasi Usaha:** **S–M**
-
----
-
-### **9\. \[REV-09\] Sedang · Kualitas Test, Linter & Sisa File Dev · Test Gagal, Pint Gagal & Seeder Foto Kosong**
-
-- **Bukti (FAKTA):**
-    - `php artisan test` gagal: `Tests\Feature\ItemPhotoSeederTest::test_example` (ItemPhotoSeederTest.php:14-19) mengharapkan HTTP 200 pada `GET /`, padahal `routes/web.php` me-redirect ke `/admin` (HTTP 302).
-    - `./vendor/bin/pint --test` gagal pada ItemPhotoSeeder.php dan ItemPhotoSeederTest.php (`no_unused_imports`).
-    - ItemPhotoSeeder.php:13-16 kosong (`//`), sementara 6 gambar ada di `database/seeders/images/*.jpg` tanpa dipakai.
-    - database/database.sqlite (237 KB), storage/logs/laravel.log (391 KB), dan file `a.jpeg`, `notabro.pdf`, `note.txt`, `plan.md`, `REVIEW_PROJECT.md` masih tersimpan di root proyek.
-- **Dampak Nyata bagi Bisnis:** CI/deployment gate gagal karena test default tidak diperbaiki; file sisa di root proyek mengaburkan artefak produksi yang sebenarnya.
-- **Perbaikan yang Disarankan (REKOMENDASI):** Implementasikan atau hapus `ItemPhotoSeeder` & `ItemPhotoSeederTest`, jalankan Pint, dan bersihkan file contoh/draft dari server produksi.
-- **Estimasi Usaha:** **S**
+**Patch 5 — Perbaikan T-14 (cegah `backup_extra_path` di folder publik):**
+```diff
+--- a/app/Filament/Pages/CompanySettingsPage.php
++++ b/app/Filament/Pages/CompanySettingsPage.php
+@@ -136,7 +136,17 @@
+-                        TextInput::make('backup_extra_path')->label('Folder Salinan Tambahan (mis. D:\Backup)')->maxLength(255),
++                        TextInput::make('backup_extra_path')
++                            ->label('Folder Salinan Tambahan (mis. D:\Backup)')
++                            ->maxLength(255)
++                            ->rules([
++                                fn (): \Closure => function (string $attribute, mixed $value, \Closure $fail): void {
++                                    $path = trim((string) $value);
++                                    if ($path === '') {
++                                        return;
++                                    }
++                                    $realPublic = realpath(public_path());
++                                    $realTarget = realpath($path);
++                                    if ($realPublic && $realTarget && str_starts_with($realTarget, $realPublic)) {
++                                        $fail('Folder backup tidak boleh berada di dalam folder publik web server.');
++                                    }
++                                },
++                            ]),
+```
 
 ---
 
-### **10\. \[REV-10\] Sedang · Operasional Lokal · Jadwal Backup `23:00` Terlewat Jika PC Mati & `routes/console.php` Query DB Saat Boot**
+## D. Hasil Uji Performa (Nyata, Skala Target Penuh)
 
-- **Bukti (FAKTA):**
-    - routes/console.php:6-16: mengeksekusi `Setting::current()` setiap command artisan berjalan dan menjadwalkan `backup:run` satu kali sehari pukul `23:00` tanpa `withoutOverlapping()` dan tanpa mekanisme catch-up bila komputer kantor dimatikan pukul 17:00–18:00.
-    - CompanySettingsPage.php:107-133: `backup_time` tidak divalidasi format `HH:MM` (input `'23.00'` akan merusak parser cron); `invoice_prefix` dkk tidak punya `maxLength(20)` sesuai kolom DB; `ppn_rate` tidak punya `minValue(0)->maxValue(100)`.
-    - ImportInitialStockPage.php:49,190-208: menyimpan seluruh `$previewRows` di properti publik Livewire (payload besar bila ribuan baris) dan tidak menghapus file upload di `storage/app/private/imports` setelah import selesai.
-    - config/logging.php:55-66 & `.env:19`: memakai channel `single` (tanpa rotasi harian `daily`).
-    - `BackupService` juga menulis formula Excel/CSV tanpa sanitasi awalan `=`, `+`, `-`, `@` (CSV/Excel Formula Injection jika nama item/pelanggan diawali karakter formula).
-- **Dampak Nyata bagi Bisnis:** Backup otomatis tidak pernah berjalan pada komputer toko yang dimatikan setiap sore; file log tumbuh tak terbatas; file import menumpuk di disk.
-- **Perbaikan yang Disarankan (REKOMENDASI):** Ubah default jam backup ke jam kerja/pulang (misal `17:30`) atau tambah cek backup harian otomatis saat Owner pertama kali login/command startup jika hari ini belum ada backup sukses; tambah `withoutOverlapping()`, validasi `regex:/^\d{2}:\d{2}$/` pada `backup_time`, ubah `LOG_STACK=daily`, dan hapus file import sementara setelah `runImport()`.
-- **Estimasi Usaha:** **S–M**
+Database uji sementara **`ce_yuli_scale_review`** (sudah dihapus setelah selesai) dengan migrasi repo terbaru (13 migrasi):
+- `items`: **100.000** (36,6 MB) | `customers`: **20.000** (4,0 MB) | `suppliers`: **2.000** (0,3 MB)
+- `invoices`: **500.000** (216,6 MB) | `invoice_items`: **2.000.000** (349,1 MB)
+- `payments`: **400.000** (77,7 MB) | `stock_movements`: **3.000.000** (data 366,0 MB + indeks 429,0 MB = **795,0 MB**)
+- **Total ukuran DB: 1.479,3 MB (1,48 GB)** pada MySQL 8.0.46 (`innodb_buffer_pool_size = 128 MB`).
 
----
+| Operasi | Ukuran data | Waktu | Query | Delta/Peak Memori | EXPLAIN / Catatan | Target | Status |
+|---|---:|---:|---:|---:|---|---:|---|
+| List Item hal. 1 (`ORDER BY code` + COUNT) | 100k item | **38,2 ms** | 2 q | +0,0 MB | `items_code_unique` | < 1.000 ms | Lulus |
+| Cari Item `LIKE '%FILTER%'` (4 kolom) + COUNT | 100k item | **3.044,4 ms** | 2 q | +0,0 MB | `type=index`, scan `Using where` | < 500 ms | **Gagal** |
+| Cari Item prefix `code LIKE 'SP-0500%'` + COUNT | 100k item | **2,2 ms** | 2 q | +0,0 MB | `range` `items_code_unique` (Using index) | < 500 ms | Lulus |
+| Async Select `Item::searchSelectOptions('005000')` (no match) | 100k item | **222,5 ms** | 1 q | +0,0 MB | Memindai seluruh 100k baris | < 500 ms | Lulus (tipis) |
+| Async Select `Item::searchSelectOptions('FILTER')` (hit 50) | 100k item | **3,9 ms** | 1 q | +0,0 MB | Early exit LIMIT 50 | < 500 ms | Lulus |
+| `Customer::orderBy('name')->pluck('name','id')` (`preload`) | 20k pelanggan | **24,7 ms** | 1 q | **+10,0 MB** | **673 KB JSON** dikirim tiap buka form | N/A (hapus preload) | **Buruk** |
+| `Supplier::orderBy('name')->pluck('name','id')` (`preload`) | 2k supplier | **6,6 ms** | 1 q | +0,0 MB | **70 KB JSON** tiap buka form | N/A | Sedang |
+| List Faktur hal. 1 (`ORDER BY id DESC` + COUNT) | 500k faktur | **529,8 ms** | 2 q | +0,0 MB | `COUNT(*)` 500k baris | < 1.000 ms | Lulus |
+| Cari Faktur `LIKE '%PELANGGAN 12345%'` + COUNT | 500k faktur | **4.394,8 ms** | 2 q | +0,0 MB | Leading wildcard scan | < 1.000 ms | **Gagal** |
+| Nav badge `invoices_unpaid` COUNT (cold) | 500k faktur | **3.265,0 ms** | 1 q | +0,0 MB | `n = 150.000` | < 1.000 ms | **Gagal** |
+| Nav badge `invoices_overdue` EXISTS (cold) | 500k faktur | **5,1 ms** | 1 q | +0,0 MB | Early exit | < 1.000 ms | Lulus |
+| `OwnerStatsWidget` (cold) | 500k / 400k / 100k | **2.888,6 ms** | 6 q | +0,0 MB | 6 query agregat SQL | < 1.000 ms | **Gagal** |
+| `SalesAndPaymentsChart` 6 bulan (cold) | 500k / 400k | **2.963,0 ms** | 2 q | +0,0 MB | Invoice salah pilih `status_payment_status_idx` (`rows=246.870`, temp) | < 1.000 ms | **Gagal** |
+| `InvoicePaymentBreakdownChart` (all, **uncached**) | 500k faktur | **2.485,4 ms** | 1 q | +0,0 MB | Tiap buka dashboard (`rows=246.870`) | < 1.000 ms | **Gagal** |
+| `OverdueInvoicesWidget` hal. 1 (5 + COUNT) | 500k faktur | **3.137,3 ms** | 2 q | +0,0 MB | `n=48.621`, `rows=246.870`, `Using filesort` | < 1.000 ms | **Gagal** |
+| `RecentInvoicesWidget` (latest 5) | 500k faktur | **0,8 ms** | 1 q | +0,0 MB | PK backward scan | < 1.000 ms | Lulus |
+| `StockMovementResource` (bulan ini, 10 + COUNT) | 3M mutasi | **31,0 ms** | 3 q | +0,0 MB | `deferLoading()` + filter bulan | < 1.000 ms | Lulus |
+| `StockMovementsRelationManager` item normal (~30 baris) | 3M mutasi | **6,5 ms** | 2 q | +0,0 MB | Index `item_id, movement_date` | < 1.000 ms | Lulus |
+| `StockMovementsRelationManager` hot item (5.030 baris) | 3M mutasi | **47,0 ms** | 2 q | +0,0 MB | Window fn + `Using filesort` | < 1.000 ms | Lulus |
+| `ReportService::summary('sales', 1 bulan)` | 500k faktur | **33,5 ms** | 1 q | +0,0 MB | Range `invoices_status_date_index` | < 1.000 ms | Lulus |
+| `ReportService::summary('sales', 1 tahun)` | 500k faktur | **2.483,0 ms** | 1 q | +0,0 MB | Range 1 tahun (~167k faktur) | < 1.000 ms | **Gagal** |
+| `ReportService::summary('profit', 1 bulan)` | 2M baris | **177,4 ms** | 2 q | +0,0 MB | Join `invoice_items` via FK (`rows=18.742 x 3`) | < 1.000 ms | Lulus |
+| `ReportService::summary('receivables')` | 500k faktur | **1.425,5 ms** | 1 q | +0,0 MB | 150k belum lunas | < 1.000 ms | **Gagal** |
+| `ReportService::paginate('profit_invoice', 1 bln)` | 2M baris | **341,6 ms** | 2 q | +0,0 MB | Correlated subquery per baris | < 1.000 ms | Lulus |
+| `ReportService::paginate('profit_item', 1 bln)` | 2M baris | **193,8 ms** | 4 q | +0,0 MB | Alokasi largest-remainder | < 1.000 ms | Lulus |
+| `ReportService::paginate('receivables_invoice')` | 150k unpaid | **2.843,3 ms** | 2 q | +0,0 MB | `rows=246.870`, `Using filesort` | < 1.000 ms | **Gagal** |
+| `ReportService::paginate('receivables_customer')` | 150k unpaid | **3.124,8 ms** | 2 q | +0,0 MB | Group by `customer_name` (6.000 grup) | < 1.000 ms | **Gagal** |
+| `ReportService::stockReport(false)` (array penuh) | 98k aktif | **4.526,8 ms** | - | **+56,0 MB** | Semua baris dimuat ke PHP RAM | < 3.000 ms | **Gagal** |
+| `ReportService::receivablesReport()` (array penuh) | 150k unpaid | **11.823,8 ms** | - | **+412,0 MB** | Peak **532,5 MB** — OOM di PHP 128M/256M | < 3.000 ms | **Gagal** |
+| `StockService::reconcile(false)` | 3M / 100k | **12.419,7 ms** | - | +2,0 MB | Peak 118,5 MB | Batch/CLI | Catatan |
+| `BackupService::exportSql()` | 1,48 GB DB | **10.413,0 ms** | - | +0,0 MB | File **859,3 MB** (uncompressed) | Streaming | Perlu gzip |
+| `BackupService::exportExcel()` | 4,02M baris | **516,7 ms** | - | +0,0 MB | Ditolak bersih (> 200.000 baris) | Ditolak | Lulus |
+| `BackupService::exportCsvZip()` (`ce_yuli_review`) | 100k/400k/600k/80k | **7.990,0 ms** | - | +10,0 MB | Zip **4,66 MB** (header saja, tanpa `*_items`) | Streaming | Lulus* |
+| `ReportService::exportExcel('profit', 1 bln)` (`ce_yuli_review`) | ~4k inv / 16k baris | **2.960,0 ms** | - | **+48,0 MB** | Xlsx **0,70 MB** | < 10 s | Waspada OOM 50k |
+| `InitialStockImportService::preview()` | **10.000 baris** xlsx | **3.474,8 ms** | - | **+134,0 MB** | Peak 262,5 MB, JSON Livewire **2,59 MB** | Streaming | **Gagal** |
+| `DomPDF` faktur **1 baris** | 1 baris | **259,0 ms** | - | Peak 56,5 MB | PDF **962,3 KB** (font embedded) | < 3.000 ms | Lulus |
+| `DomPDF` faktur **200 baris** | 200 baris | **2.271,4 ms** | - | **Peak 140,5 MB** | 14 hal, **melewati PHP default 128M!** | < 3.000 ms | **Gagal (RAM)** |
+| `BackupService::exportSql` + `mysql` restore (`ce_yuli_review`) | 188,62 MB dump | **2,79 s / 51,99 s** | - | Peak 40,5 MB | Semua 11 metrik paritas MATCH | Konsisten | Lulus |
+| `exportCsvZip` di skala 500k/3M | 500k/2M/3M/400k | *tidak terverifikasi* | - | - | Tidak dijalankan untuk menghemat waktu & disk | Streaming | - |
+| `mysql` restore di skala 500k/3M (~859 MB) | 859,3 MB dump | *tidak terverifikasi* | - | - | Estimasi **DUGAAN**: ~4–5 menit (ekstrapolasi linear dari 52 s / 189 MB) | - | - |
+| `InitialStockImportService::preview` 100.000 baris | 100k baris | *tidak terverifikasi* | - | - | Estimasi **DUGAAN**: ~1,3+ GB RAM & ~26 MB JSON (OOM) | - | - |
 
-### **11\. \[REV-11\] Rendah · Integritas Bisnis & UX · Inkonsistensi Faktur Cash, Backdated Year & Duplikat Baris Item**
-
-- **Bukti (FAKTA):**
-    - DocumentTransitionService.php:345-347 & ReviewFixesTest.php:202-239: Faktur `Cash` **tidak otomatis Lunas** saat terbit (mengikuti note.txt:4), bertentangan dengan spesifikasi PRD bagian 3 & 7.6 serta konteks awal. Di DatabaseSeeder.php:154-155, seeder tetap mencatat pembayaran manual terpisah.
-    - StockAdjustmentResource.php:44: `notIn([0])` masih meloloskan `0.0001` yang terbulatkan menjadi mutasi `0.000`.
-    - InitialStockImportService.php:49-50,146-221: `preview()` memuat seluruh 100k kode item (`Item::pluck('id', 'code')`) ke PHP array dan pada `import()` menjalankan query satu per satu di dalam transaksi panjang.
-    - StockService.php:58-87: `reconcile(false)` memakan **4.817 ms** (+62 MB RAM) untuk 100k item / 600k mutasi.
-- **Dampak Nyata bagi Bisnis:** Kebingungan staf kasir/owner soal apakah faktur Cash harus dicatat pembayarannya lagi agar tidak masuk daftar piutang belum lunas; import stok massal di atas ribuan baris menjadi berat.
-- **Perbaikan yang Disarankan (REKOMENDASI):** Konfirmasikan dengan Owner apakah Cash default "Bayar Langsung (Auto Lunas)" dengan toggle "Cash Tempo/COD" saat terbit. Batasi `StockAdjustment` dengan `rules(['not_in:0'])` dan cek `abs(round($delta, 3)) >= 0.001` di `StockService::adjust()`.
-- **Estimasi Usaha:** **S**
-
----
-
-## **D. Hasil Uji Performa (Skala Terukur pada `ce_yuli_review`)**
-
-> **Keterbatasan Disk Host (FAKTA):** Partisi `/` mesin uji hanya memiliki sisa ruang kosong **1,4 GB** dengan `log_bin=ON`. Oleh karena itu:
->
-> - **Master Data diuji pada 100% skala target:** `100.000 items`, `20.000 customers`, `2.000 suppliers`.
-> - **Data Transaksi diuji pada 20% skala target:** `100.000 invoices`, `399.965 invoice_items`, `600.000 stock_movements`, `80.000 payments` (memakai ~330 MB disk, menyisakan 1.071 MB).
-> - Angka untuk **skala penuh 500k faktur / 2M baris / 3M mutasi / 400k pembayaran tidak terverifikasi secara penuh** karena tidak cukup ruang disk; angka di bawah adalah pengukuran nyata pada `100k item / 100k faktur / 600k mutasi` (atau subprocess dengan `memory_limit=512M`).
-
-| Operasi                                                       | Skala Data Diuji                      | Waktu / Query / Memori Terukur                                                 | Target Wajar          | Status                  |
-| ------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------ | --------------------- | ----------------------- |
-| `Item::searchSelectOptions('PART 50000')`                     | 100.000 item                          | **212,6 ms** · 1 query · `type=index` scan                                     | < 500 ms              | **Lulus (waspada)**     |
-| `Item::searchSelectOptions('ZZZ-TIDAK-ADA')` (0 hasil)        | 100.000 item                          | **247,8 ms** · 1 query · scan penuh 100k baris                                 | < 500 ms              | **Lulus (di batas)**    |
-| `ListItems` pencarian (`tableSearch='PART 50000'`)            | 100.000 item                          | **498,1 ms** · 16 query · slow SQL 225 ms + count 96 ms                        | < 1.000 ms            | **Lulus (waspada)**     |
-| `HTTP GET /admin/items`                                       | 100.000 item                          | **203,7 ms** · 20 query · 239 KB HTML                                          | < 1.000 ms            | **Lulus**               |
-| `HTTP GET /admin/invoices`                                    | 100.000 faktur                        | **283,4 ms** · 10 query · 255 KB HTML                                          | < 1.000 ms            | **Lulus**               |
-| `HTTP GET /admin/invoices/create`                             | 20k customer, 100k item               | **152,5 ms** · 9 query · 180 KB HTML (limit 50 di Select)                      | < 1.000 ms            | **Lulus**               |
-| `HTTP GET /admin/stock-movements`                             | 600.000 mutasi                        | **360,5 ms** · 11 query · `COUNT(*)` 141,8 ms                                  | < 1.000 ms            | **Lulus (waspada 3M)**  |
-| `ListStockMovements` pencarian `'Faktur S-50000'`             | 600.000 mutasi                        | **9.815,3 ms (9,82 detik)** · 8 query (`COUNT` 4,81s + `SELECT` 4,89s)         | < 1.000 ms            | **GAGAL (Jebol)**       |
-| `ListStockMovements` sort `movement_date desc`                | 600.000 mutasi                        | **584,7 ms** · 9 query (filesort 376,6 ms tanpa index)                         | < 1.000 ms            | **Waspada di 3M**       |
-| `OwnerStatsWidget` (Dashboard KPI)                            | 100k item / 100k faktur / 80k bayar   | **1.071,3 ms** · 12 query · `ALL` scan di `items` & `payments`                 | < 1.000 ms            | **GAGAL**               |
-| `SalesAndPaymentsChartWidget` (6 bulan)                       | ~25k faktur / ~20k bayar (dari 100k)  | **1.456,4 ms** · 2 query · **+50,00 MB RAM** (load Eloquent ke PHP)            | < 1.000 ms            | **GAGAL**               |
-| `ReportsPage` (`profit_invoice` 1 tahun)                      | ~50k faktur (dari 100k)               | **3.961,6 ms (3,96 detik)** · `fromSub` + dependent subquery                   | < 1.000 ms            | **GAGAL**               |
-| `ReportsPage` (`profit_item` 1 tahun)                         | ~200k baris (dari 400k)               | **2.140,6 ms (2,14 detik)** · 4 query                                          | < 1.000 ms            | **GAGAL**               |
-| `StockService::reconcile(false)`                              | 100k item / 600k mutasi               | **4.817,1 ms (4,82 detik)** · 2 query · **+62,00 MB RAM**                      | < 10.000 ms           | **Lulus (berat)**       |
-| `InitialStockImportService::preview` (2.000 baris)            | vs 100.000 item                       | **2.086,7 ms** · **+62,50 MB RAM** (peak **153,01 MB**)                        | < 5.000 ms            | **Lulus (berat)**       |
-| `ReportService::exportExcel('stock')`                         | 100.000 item                          | **CRASH OOM Fatal Error** (`memory_limit=512M`)                                | Berhasil              | **GAGAL TOTAL**         |
-| `ReportService::exportExcel('sales'/'profit')`                | ~50k faktur / ~200k baris             | **CRASH OOM Fatal Error** (`memory_limit=512M`)                                | Berhasil              | **GAGAL TOTAL**         |
-| `BackupService::exportExcel()` & `exportCsvZip()`             | 100k item / 100k faktur / 600k mutasi | **CRASH OOM Fatal Error** (`memory_limit=512M`)                                | Berhasil              | **GAGAL TOTAL**         |
-| `BackupService::exportSql()` (`mysqldump`)                    | 100k item / 100k faktur / 600k mutasi | **5.530,6 ms** · dump **188,14 MB** · peak **228,65 MB RAM**                   | Berhasil & RAM rendah | **Waspada OOM di 500k** |
-| Cetak PDF Faktur (1 baris vs 200 baris)                       | 1 baris / 200 baris                   | 1 baris: **485,3 ms** (986 KB) · 200 baris: **4.636,4 ms** (peak **148,5 MB**) | < 3.000 ms            | **GAGAL di 200 baris**  |
-| Skala Penuh `500k faktur / 2M baris / 3M mutasi / 400k bayar` | Target penuh                          | **Tidak terverifikasi secara penuh** (terbatas disk host 1,4 GB)               | \-                    | **Tidak Terverifikasi** |
-
-**Estimasi Titik Jebol (DUGAAN berbasis ekstrapolasi hasil ukur):**
-
-1.  **Yang pertama jebol (~10.000–30.000 faktur / > 100.000 mutasi stok):** `BackupService::exportExcel` & `exportCsvZip` dan `ReportService::exportExcel` akan habis memori (`OOM`) di konfigurasi default PHP XAMPP/Laragon (128–512 MB).
-2.  **Yang kedua jebol (~50.000–150.000 faktur):** `ListStockMovements` saat mencari teks (`> 10 detik`), `ReportsPage` laba rentang 1 tahun (`> 4–10 detik`), dan `SalesAndPaymentsChartWidget` (`> 2–5 detik`, +100–250 MB RAM per dashboard load).
-3.  **Yang ketiga jebol (~250.000–500.000 faktur):** `BackupService::exportSql()` (buffer `getOutput()` ~1 GB di PHP RAM) dan file `.xlsx` `Kartu_Stok` menabrak batas 1.048.576 baris Excel.
+**Estimasi titik jebol (FAKTA + DUGAAN):**
+- **~10k–20k baris Excel import**: bagian pertama yang jebol (memori PHP & payload Livewire).
+- **Faktur 200 baris PDF**: jebol langsung di default Docker `memory_limit = 128M` (sejak baris pertama sekalipun data DB masih kosong!).
+- **~50k–100k faktur / 150k pelanggan+piutang**: dashboard mulai terasa lambat > 2 detik; pencarian `LIKE '%...%'` dan `preload()` pelanggan mulai mengganggu produktivitas.
+- **500k faktur / 3M mutasi stok**: dashboard cold **~14,8 s**, warm **~5,6 s**, `receivablesReport()` OOM, dan retensi 30 backup SQL tak terkompresi (~25,8 GB) akan menghabiskan disk server kantor kecil.
 
 ---
 
-## **E. Hasil Uji Skenario Bisnis**
+## E. Hasil Uji Skenario Bisnis
 
-| Skenario Uji                                                                                       | Hasil                 | Bukti Terverifikasi (`ce_yuli_review` / Unit & Feature Test)                                                                                                                                                                                                               |
-| -------------------------------------------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Race kondisi stok** (stok 1, 4 proses terbit bersamaan qty 1)                                    | **Lulus**             | `verify_scenarios.php`: tepat **1 berhasil** (`00006`), **3 ditolak** (`DomainException: Stok ... tidak mencukupi`). Stok akhir `0`, sum `stock_movements = 0.000`.                                                                                                        |
-| **Double-submit faktur yang sama** (4 proses bersamaan)                                            | **Lulus**             | `verify_scenarios.php`: tepat **1 berhasil** (`00013`), **3 ditolak** (`Hanya Faktur berstatus Draft`).                                                                                                                                                                    |
-| **Race convert SJ → Faktur & Penawaran → SJ** (4 proses bersamaan)                                 | **Lulus**             | `verify_scenarios.php`: masing-masing tepat **1 berhasil**, **3 ditolak** dengan `DomainException`.                                                                                                                                                                        |
-| **Race nomor dokumen (tahun berjalan 2026, 6 proses)**                                             | **Lulus**             | `verify_scenarios.php`: menghasilkan nomor unik berurutan `00007` s/d `00012` tanpa duplikat.                                                                                                                                                                              |
-| **Race nomor dokumen (awal tahun baru 2031, 6 proses)**                                            | **GAGAL**             | `verify_extra.php`: hanya 1 sukses (`00001`), **5 proses crash `SQLSTATE[40001]: 1213 Deadlock found`** di `DocumentNumberService.php:33`.                                                                                                                                 |
-| **Penomoran backdated (2025 saat 2026 ada, `start_number=914`)**                                   | **Catatan/Bug Minor** | `verify_extra.php`: menghasilkan `00001` bukan `start_number`, karena `where('type', $type)->exists()` tidak memfilter `year < $year`.                                                                                                                                     |
-| **Void berantai (SJ punya Faktur aktif, Faktur punya Bayar, Void Stok Masuk bikin minus)**         | **Lulus**             | Terverifikasi di `DocumentAndStockFlowTest` & `ReviewFixesTest`: void SJ ditolak saat faktur aktif; void faktur ditolak saat ada pembayaran aktif; void Stok Masuk ditolak saat stok tersisa kurang bahkan jika `allow_negative_stock=true`, serta rollback modal bekerja. |
-| **Pembulatan & Lampiran A** (`6,7jt + PPN`, `2,5 x 45rb + PPN`, `1,5 x 9.999`)                     | **Lulus**             | `6.700.000 + PPN11% = 7.437.000`; `2,5 x 45.000 + PPN11% = 124.875`; `1,5 x 9.999 = 14.999` (half-up). _(Aturan tarif PPN & batas meterai: **perlu diverifikasi akuntan**)._                                                                                               |
-| **Prorata diskon laporan laba per item** (`[1,1,1,1]`, diskon 2)                                   | **GAGAL**             | `extra_bench.php`: `allocateLineDiscounts` mengembalikan `[0, 1, 1, 1]` total **3** (selisih Rp1 dari diskon **2**).                                                                                                                                                       |
-| **Terbilang** (`0`, `1.000`, `11.000`, `100.000`, `1.100.000`, `7.437.000`, negatif, `1T`, `1e18`) | **Lulus**             | `verify_scenarios.php` & `verify_extra.php`: semua output tepat (`Seribu rupiah`, `Sebelas ribu rupiah`, `Seratus ribu rupiah`, `Satu juta seratus ribu rupiah`, `Tujuh juta empat ratus tiga puluh tujuh ribu rupiah`, `Satu triliun rupiah`).                            |
-| **Snapshot harga modal di faktur**                                                                 | **Lulus**             | `verify_scenarios.php`: mengubah `items.cost_price` menjadi `999.999` setelah faktur terbit tidak mengubah HPP (`6.000`) dan laba pada `profitReport()`.                                                                                                                   |
-| **Dokumen terbit tidak bisa diubah/dihapus lewat jalur mana pun**                                  | **GAGAL**             | UI & Policy memblokir, tetapi level model/Eloquent mengizinkan: `$issuedInvoice->update(['total' => 12345])` berhasil; `sales` user lolos `StockMovementResource` & `canDeleteAny(Invoice)`.                                                                               |
-| **Restore backup MySQL (round-trip dataset kecil)**                                                | **Lulus**             | `verify_scenarios.php`: setelah mutasi data, `restoreSql` mengembalikan jumlah item, customer, invoice, payment, total stok, total piutang, dan counter **100% cocok** (`MATCH`). _(Skala > 100 MB gagal upload UI & berisiko OOM pada pre-backup `run()`)._               |
-| **Faktur Cash otomatis Lunas saat terbit (klaim PRD)**                                             | **GAGAL / Berubah**   | `DocumentTransitionService::issueInvoice()` sengaja tidak melunasi Faktur Cash otomatis (`payment_status = belum_lunas` sesuai `note.txt`). Perlu konfirmasi final Owner.                                                                                                  |
-| **Test suite otomatis (`php artisan test`)**                                                       | **GAGAL**             | **38 passed, 1 failed** (`ItemPhotoSeederTest::test_example`: expected 200 on `/`, got 302).                                                                                                                                                                               |
-
----
-
-## **F. Analisis Fitur & Kesenjangan Operasional Distributor Sparepart**
-
-### **1\. Wajib Ditambah Sebelum Go-Live**
-
-- **Perbaikan Mekanisme Backup Streaming + Hapus/Streaming Backup Excel** (`Effort: L`): Tanpa ini, backup harian otomatis akan mati begitu transaksi membesar dan gagal memberi peringatan jika OOM.
-- **Konfirmasi & Finalisasi Alur Faktur Cash ("Bayar Langsung Tunai" vs "Cash Tempo/COD")** (`Effort: S`): Tambahkan opsi centang _"Langsung Lunas Tunai saat Terbit"_ di modal Terbitkan Faktur Cash agar Owner tidak salah sangka faktur cash masih dianggap piutang, sekaligus tetap mengizinkan COD hutang.
-- **Tutup Celah Keamanan & Otorisasi (`StockMovementPolicy`, `strictAuthorization`, Model Immutability, `.env` Produksi)** (`Effort: M`): Mencegah kebocoran data/modifikasi tidak sengaja oleh model/role masa depan.
-- **Tambahkan Index Database + Perbaiki `whereDate()` & `ChartWidget`** (`Effort: M`): Mencegah sistem melambat drastis saat item/faktur bertambah.
-- **Jadwal Backup Aman untuk Server Kantor yang Dimatikan Malam Hari** (`Effort: S`): Tambah trigger pengecekan saat jam kerja / backup manual sekali klik + fallback saat app dibuka jika backup hari sebelumnya terlewat.
-
-### **2\. Sebaiknya Ditambah Kemudian (Pasca Go-Live / Fase 2)**
-
-- **Retur Penjualan & Retur Pembelian (Nota Kredit / Potong Piutang)** (`Effort: L`): Sangat sering terjadi di distributor sparepart (salah tipe/part tidak cocok dari bengkel) agar tidak perlu mem-void faktur lama yang sudah dibayar/tutup buku.
-- **Modul Hutang Supplier & Jatuh Tempo Pembelian** (`Effort: M`): Distributor umumnya membeli kredit 30–60 hari dari principal/importir; saat ini `StockIn` baru mencatat nota masuk tanpa pelacakan status lunas ke supplier.
-- **Diskon per Baris Item & Harga Khusus per Pelanggan/Grup** (`Effort: M`): Bengkel langganan dan toko retail biasanya punya diskon part berbeda per item/merek, bukan hanya diskon global faktur.
-- **Katalog Pencarian Berdasarkan Merk/Model Kendaraan & Barcode** (`Effort: S–M`): Saat ini `vehicle_model` ada di tabel `items` (2026_12_16_000002_create_master_tables.php:36), tetapi **tidak dicari di `Item::searchSelectOptions()`** (Item.php:100-104) dan tidak searchable di `ItemResource`! Menambahkannya ke pencarian async sangat membantu kasir/owner saat mencari `"kampas rem hino"`.
-- **Stok Opname Terstruktur (Batch Opname)** (`Effort: M`): Saat ini penyesuaian stok hanya 1 item per input (`StockAdjustmentResource`), cukup melelahkan untuk opname ratusan item.
-- **Laporan Barang Terlaris & Slow/Dead Moving + Kirim PDF WhatsApp** (`Effort: S–M`): Membantu pengendalian modal kerja agar tidak menumpuk di sparepart mati, dan mempercepat penagihan piutang ke bengkel.
-- **Multi-User & Pemisahan Role (Admin/Gudang/Sales)** (`Effort: M`): Policy sudah terstruktur baik dengan `BaseOwnerPolicy`; tinggal mengganti check `isOwner()` ke permission/role per aksi dan menambahkan pembatasan harga modal bagi role `sales`/`gudang`.
-
-### **3\. Layak Disederhanakan atau Dihapus**
-
-- **Backup Excel (`.xlsx`) Penuh Seluruh Mutasi di Setiap Backup Harian** (`Effort: S`): Untuk 100k item + 3M mutasi stok, mengekspor `.xlsx` setiap hari tidak masuk akal (batas 1 juta baris, boros RAM, dan lama). Ganti backup harian dengan **SQL (streamed + gzip)** + **CSV per tabel (streamed)**; sediakan Excel hanya untuk ekspor laporan terfilter.
-- **`ItemPhotoSeeder` kosong & `database/seeders/images/*.jpg` yang tidak terpakai** (`Effort: S`): Hapus atau selesaikan agar tidak meninggalkan test gagal (`ItemPhotoSeederTest`).
-- **Query Navigation Badge Real-Time di `ItemResource` & `InvoiceResource`** (`Effort: S`): Meng-query `COUNT(*)` full table scan pada setiap klik menu hanya demi angka badge merah; sebaiknya di-cache 1–5 menit atau dihitung ulang saat transaksi stok/faktur berubah.
+| Skenario | Hasil | Bukti nyata |
+|---|---|---|
+| Race condition stok (2 worker paralel, stok = 1, qty = 1 masing-masing) | **Lulus** | Worker 0 ditolak (`DomainException: tidak mencukupi. Tersedia: 0 PCS`), Worker 1 terbit `00001`, stok akhir = **0** (tidak minus). |
+| Double-click / double-issue faktur draft yang sama (2 worker paralel) | **Lulus** | Tepat 1 sukses (`00002`), 1 ditolak (`Hanya Faktur berstatus Draft`), stok terpotong **1 kali**. |
+| Race condition nomor dokumen (6 proses paralel tahun 2099, MySQL) | **Lulus** | `phpunit --group mysql`: **2/2 lulus (9 assertions, 1,2 s)** menghasilkan `00001..00006` tanpa deadlock; duplikat `(doc_year, number)` ditolak `QueryException`. |
+| Aturan stok SJ -> Faktur (potong sekali) | **Lulus** | `afterDN = 5`, `afterInv = 5` (tidak terpotong dua kali). |
+| Void berantai: Void Faktur dengan pembayaran aktif | **Lulus** | Ditolak: *"Faktur yang sudah ada pembayaran tidak bisa dibatalkan sebelum pembayarannya dibatalkan."* |
+| Void berantai: Void SJ dengan Faktur aktif | **Lulus** | Ditolak: *"Surat Jalan yang sudah memiliki Faktur aktif tidak dapat dibatalkan sebelum Fakturnya dibatalkan."* |
+| Void Stok Masuk yang membuat stok minus | **Lulus** | Ditolak: *"Stok ... tidak mencukupi. Tersedia: 0 PCS, dibutuhkan: 3 PCS."* (`allowNegativeOverride: false`). |
+| **Faktur Cash otomatis Lunas** | **Gagal / Berbeda dari klaim** | `invC_payment_status = belum_lunas` (`payment_type = cash`). Sesuai `README.md`, bertentangan dengan klaim aturan di brief. |
+| Snapshot modal pada laporan laba setelah master item diubah | **Lulus** | Master diubah `cost_price=999999, sell_price=1999999`; `profitReport()` tetap menghasilkan `hpp=100000, revenue=150000`. |
+| Pembulatan & perhitungan: `6.700.000 + PPN 11%` | **Lulus** | `sub=6700000, dpp=6700000, ppn=737000, total=7437000`. |
+| Pembulatan & perhitungan: `2,5 x 45.000 + PPN 11%` | **Lulus** | `sub=112500, ppn=12375, total=124875`. |
+| Pembulatan setengah naik per baris: `1,5 x 9.999` (1 & 2 baris + PPN 11%) | **Lulus** | 1 baris = `14999`; 2 baris = `29998`, `ppn=3300`, `total=33298`. |
+| Scan IEEE float trap (`qty x.xx5` & `PPN 11%` step 50) | **Lulus** | 0 mismatch pada sampel uji (`1.005 x 100 = 101`, `10.050 x 11% = 1.106`, dll.). |
+| `allocateLineDiscounts` > Rp 3 miliar **tanpa `ext-bcmath`** | **Gagal (Crash)** | `TypeError: intdiv(): Argument #1 ($num1) must be of type int, float given`. |
+| `Terbilang`: `0`, `1.000`, `11.000`, `100.000`, `1.100.000`, `7.437.000`, `-5.000`, `1e9`, `1e12`, `1e15` | **Lulus** | Semua teks baku benar (`Seribu rupiah`, `Sebelas ribu rupiah`, `Tujuh juta empat ratus tiga puluh tujuh ribu rupiah`, dll.). |
+| `Terbilang(PHP_INT_MIN)` | **Gagal** | `TypeError` karena `abs(PHP_INT_MIN)` menjadi `float`. |
+| Immutability Eloquent: `Invoice::delete()` pada status `terbit` | **Lulus** | Ditolak `DomainException`. |
+| Immutability Eloquent: `Invoice::update()` & `InvoiceItem::update()` pada `terbit` | **Gagal** | `total` berubah dari `166500` ke `1`, `quantity` berubah dari `1` ke `99` (tanpa `updating` guard). |
+| Immutability Eloquent: `ActivityLog::delete()` | **Gagal** | Baris log berhasil dihapus (tanpa `deleting` guard). |
+| Akses guest browser ke `/admin/print/*` | **Gagal** | HTTP **500** (`Route [login] not defined`), seharusnya redirect 302 `/admin/login`. |
+| Backup SQL + Restore MySQL ke DB kosong (`ce_yuli_review`) | **Lulus** | 11/11 metrik paritas **MATCH** (jumlah baris semua tabel, total `current_stock = 2264924.500`, total ledger `1600422.500`, total piutang `9457742900`, `document_counters` identik). *(Catatan: selisih `current_stock` vs `ledger` di `ce_yuli_review` memang berasal dari script seed lama yang mengisi tabel langsung tanpa sinkronisasi penuh, bukan error restore).* |
+| Zona waktu `Asia/Jakarta` & `doc_year` reset tahun | **Lulus** | `config('app.timezone') = Asia/Jakarta`, `now()->timezoneName = Asia/Jakarta`, `doc_year = 2097` untuk transaksi uji 2097. |
+| Test suite otomatis (`php artisan test`) | **Lulus (sebagian skipped)** | 74 test: **72 passed, 2 skipped** (11.163 assertions, 11,19 s); 2 test skipped adalah grup `mysql` (lulus terpisah). |
 
 ---
 
-## **G. Checklist Go-Live (Urut Prioritas)**
+## F. Analisis Fitur (Realita Distributor Sparepart Indonesia)
 
-1.  Perbaiki `DocumentNumberService::generate()` (`insertOrIgnore` + constraint unik `(doc_year, number)` di DB).
-2.  Perbaiki `BackupService`: stream `mysqldump` ke file tanpa menampung string di PHP, stream `exportCsvZip` pakai `chunkById`/`cursor`, hapus/batasi `exportExcel` dari rutinitas backup otomatis, tambah shutdown error handler, dan naikkan/hapus batas 100 MB di `BackupPage` atau pakai CLI runbook restore.
-3.  Perbaiki `ReportService`: streaming export CSV/Excel pakai `chunkById`, hapus `whereDate()`, optimasi `paginateProfitInvoices()`, perbaiki `allocateLineDiscounts()`.
-4.  Tambah migration index performa (`invoices.status+date`, `invoices.due_date`, `payments.is_void+payment_date`, `stock_ins.status+date`, `stock_movements.movement_date+id`, `stock_movements.type+id`, `items.is_active+min_stock+current_stock`, `FULLTEXT` item).
-5.  Perbaiki `SalesAndPaymentsChartWidget` & `OwnerStatsWidget` ke agregasi SQL `GROUP BY` + cache badge & `Setting::current()`.
-6.  Tambahkan `StockMovementPolicy`, lengkapi `BaseOwnerPolicy` (`*Any`, `forceDelete*`, `restore*`), aktifkan `strictAuthorization()`, tambahkan `canView()` di semua widget, ganti `$guarded` ke `$fillable`, dan tambahkan model immutability guard pada dokumen terbit/void & `StockMovement`/`Payment`.
-7.  Perbaiki `ItemPhotoSeederTest` & `Pint`, bersihkan file sampah/contoh (`database.sqlite`, log dev, `a.jpeg`, `notabro.pdf`, `note.txt`, `plan.md`, `REVIEW_PROJECT.md`) dari lingkungan produksi.
-8.  Terapkan `.env` produksi (`APP_ENV=production`, `APP_DEBUG=false`, `SESSION_ENCRYPT=true`, `LOG_STACK=daily`, `BACKUP_MYSQLDUMP_PATH`, `BACKUP_EXTRA_PATH` ke drive eksternal/USB), jalankan `composer install --no-dev --optimize-autoloader`, `php artisan storage:link`, `php artisan optimize`, serta tambahkan security headers.
-9.  Konfigurasikan Task Scheduler Windows (atau cron) untuk `schedule:run` pada jam operasional + uji restore nyata dari backup pertama di komputer target, serta **uji cetak PDF langsung di printer klien** (A4/Letter/A5) dan konfirmasi alur Faktur Cash dengan Owner.
+### 1. Wajib ditambah / dibereskan sebelum go-live
+- **Keputusan tegas Faktur Cash** (auto-lunas vs manual) & SOP kasir (usaha: **S**).
+- **Kota dinamis pada Tanda Terima** (`company_city` di Settings, hapus `"Jakarta Pusat"`) + putuskan nasib tabel `invoice_receipts` (usaha: **S–M**).
+- **Histori perubahan harga modal & harga jual manual** pada `EditItem` serta diff di `CompanySettingsPage` ke `ActivityLog` (usaha: **S**).
+- **Validasi tanggal & persentase** (`due_date >= date`, `valid_until >= date`, `ppn_rate` 0–100, `discount_value <= 100` saat persen) (usaha: **S**).
+- **Kompresi backup SQL (`gzip`) + jadwal uji restore berkala** + off-site copy yang benar-benar terpasang (usaha: **S–M**).
 
----
+### 2. Sebaiknya ditambah kemudian (30 hari – 6 bulan)
+- **Retur penjualan & retur pembelian / nota kredit** (sangat sering di sparepart: barang salah seri/cocok-cocokan bengkel!). Effort: **L**.
+- **Hutang supplier (AP) & jatuh tempo pembelian** (saat ini `StockIn` belum melacak lunas/belum lunas ke supplier!). Effort: **M–L**.
+- **Multi-harga / diskon per pelanggan atau kelompok pelanggan** (bengkel langganan vs toko vs eceran). Effort: **M**.
+- **Barang terlaris & *slow-moving* / *dead stock*** (penting agar modal tidak macet di sparepart jarang laku). Effort: **M**.
+- **Kirim PDF / pengingat piutang lewat WhatsApp** (tautan `wa.me` template pesan saja sudah sangat membantu tanpa API berbayar). Effort: **S**.
+- **Multi-user & Role (Admin / Gudang / Sales)** — struktur Policy (`BaseOwnerPolicy`, `DraftOnlyPolicy`) sudah cukup rapi untuk diperluas dengan Spatie Permission / enum role, ditambah **2FA**. Effort: **M**.
+- **Dukungan barcode / SKU scan** jika gudang mulai pakai scanner USB (cukup prefix search cepat pada `code`). Effort: **S–M**.
+- **Pencatatan Nomor Seri Faktur Pajak / CoreTax & penyesuaian PPN/DPP Nilai Lain** bila perusahaan berstatus PKP (wajib konsultasi akuntan!). Effort: **M–L**.
 
-## **H. Roadmap Perbaikan**
-
-- **Sebelum Go-Live (Wajib):**
-    - Tutup deadlock penomoran tahun baru & tambah constraint unik DB.
-    - Rombak `BackupService` & `ReportService` ke streaming (anti-OOM), perbaiki `allocateLineDiscounts()`.
-    - Tambah indeks DB, buang `whereDate()`, ubah widget chart/stats ke SQL `GROUP BY`, tambah `deferLoading()` & filter tanggal default di `ListStockMovements`.
-    - Tutup celah otorisasi (`StockMovementPolicy`, `strictAuthorization`, `$fillable`, model immutability guard).
-    - Perbaiki optimasi blade PDF 200 baris (< 3 detik) & watermark `VOID`, bereskan test & `.env` produksi + jadwal backup siang/sore hari kerja.
-- **30 Hari Pertama Pasca Go-Live:**
-    - Tambah pencarian `vehicle_model` pada dropdown item & `ItemResource`, bersihkan file import temporary otomatis, dan pantau `laravel.log` serta `storage/app/backups` (verifikasi salinan eksternal berjalan tiap hari).
-    - Tambah opsi "Langsung Lunas saat Terbit" untuk Faktur Cash dan audit log pada aksi Approve/Reject Penawaran.
-    - Tambah custom halaman error 403/404/500 berbahasa Indonesia yang ramah bagi pengguna toko.
-- **3–6 Bulan (Fase Pengembangan):**
-    - Implementasi Retur Penjualan/Pembelian dan Hutang Supplier.
-    - Implementasi multi-role (Admin, Gudang, Sales) berbasis Policy yang sudah disiapkan (sembunyikan kolom `cost_price` & laporan laba bagi Sales/Gudang).
-    - Fitur stok opname massal, laporan fast/slow-moving sparepart, dan pertimbangan partisi/arsip `stock_movements` bila sudah melampaui jutaan baris.
+### 3. Layak dihapus atau disederhanakan
+- **`maatwebsite/excel`:** tidak dipakai langsung di kode mana pun (hanya memanfaatkan `PhpOffice\PhpSpreadsheet` secara transitif) — hapus atau ganti langsung ke `phpoffice/phpspreadsheet` / streaming OpenSpout.
+- **Override `resources/views/vendor/filament-widgets/chart-widget.blade.php`:** hapus jika tidak ada perubahan esensial agar upgrade Filament 5 tidak rawan konflik.
+- **Aksi `Backup Manual Excel` (limit 200k baris) di UI:** pada bisnis yang menuju 500k faktur / 3M mutasi, fitur ini akan terus gagal dan membingungkan Owner. Cukup SQL (`.sql.gz`) untuk backup penuh dan CSV/Excel per laporan terfilter.
+- **`public $previewRows` di halaman Import Stok Awal:** sederhanakan menjadi pratinjau 50–100 baris pertama dari file/staging server agar tidak membebani browser.
+- **Belum perlu dibuat (over-engineering untuk 1 gudang / 1 Owner):** multi-gudang, multi-perusahaan, akuntansi double-entry penuh/jurnal umum otomatis, aplikasi mobile native, atau partisi DB rumit sebelum melampaui ~5 juta baris `stock_movements`.
 
 ---
 
-## **I. Batas Review Ini & Pemeriksaan Manusia yang Tetap Wajib**
+## G. Checklist Go-Live (Berurutan)
 
-1.  **Skala Transaksi Penuh 500k Faktur / 2M Baris / 3M Mutasi / 400k Pembayaran:** Tidak dapat dijalankan penuh karena ruang disk partisi `/` mesin uji hanya tersisa 1,4 GB (`log_bin=ON`). Pengujian berjalan nyata di `100%` skala master (`100.000` item, `20.000` pelanggan, `2.000` supplier) dan `20%` skala transaksi (`100.000` faktur, `399.965` baris, `600.000` mutasi, `80.000` pembayaran); hasil 100% transaksi masih bersifat ekstrapolasi.
-2.  **Lingkungan Target Windows (Laragon/XAMPP + Task Scheduler):** Review ini dijalankan di Linux dengan MySQL 8.0.46. Eksekusi `mysqldump.exe`, `mysql.exe`, path Windows dengan spasi, symlink `public/storage`, dan izin folder Windows belum diuji langsung.
-3.  **Alat Analisis Statis Larastan/PHPStan:** Tidak tersedia di project (tidak ditambahkan agar mematuhi aturan tidak mengubah file project), sehingga pengecekan tipe statis dilakukan via `pint --test` dan pembacaan manual.
-4.  **Pemeriksaan Wajib oleh Manusia:**
-    - **Akuntan / Konsultan Pajak:** Verifikasi aturan PPN (PPN 11% vs penyesuaian DPP nilai lain/tarif berlaku jika relevan untuk PKP/non-PKP), pencatatan PPN nonaktif, pembulatan PPN per faktur, serta aturan **Bea Meterai Rp10.000** (batas transaksi Rp5.000.000 sesuai UU No. 10 Tahun 2020 — _perlu diverifikasi akuntan_).
-    - **Owner & Admin Lapangan:** Uji cetak langsung (`Cetak Uji`, faktur 1 baris, dan faktur multi-halaman) di **printer nyata klien** (inkjet/laser/dot-matrix) untuk memastikan margin, posisi kotak meterai, dan keselarasan kolom; serta konfirmasi final perilaku Faktur Cash (langsung lunas vs hutang COD).
+1. [ ] Perbaiki **T-01** (`redirectGuestsTo('/admin/login')`) dan ubah test `ReceiptPrintTest` ke `get()` -> 302.
+2. [ ] Perbaiki **T-02** (`config/backup.php`, hilangkan seluruh `env()` di `BackupService.php`).
+3. [ ] Perbaiki **T-03** (`ext-bcmath` di `composer.json` dan pastikan aktif di PHP server produksi).
+4. [ ] Perbaiki **T-04** (`php.ini` produksi: `memory_limit >= 256M/512M`, `upload_max_filesize >= 64M`, `post_max_size >= 64M`, `expose_php = Off`, OPcache on) & uji cetak PDF 200 baris.
+5. [ ] Perbaiki **T-05** (`composer audit` bersih atau dokumentasikan risiko/mitigasi tertulis) & hapus `maatwebsite/excel` jika tidak dipakai.
+6. [ ] Perbaiki **T-06** (bersihkan atau commit migrasi `invoice_receipts` di DB lokal — jangan `migrate:fresh` di data asli).
+7. [ ] Konfirmasi tertulis ke Owner mengenai **T-07** (Faktur Cash manual vs auto-lunas), **T-15** (kota pada Tanda Terima & Tukar Faktur vs sisa tagihan), serta verifikasi akuntan (PPN & meterai).
+8. [ ] Perbaiki **T-12** (`User::isOwner()` fail-closed) dan **T-14** (validasi `backup_extra_path` di luar `public_path()`).
+9. [ ] Terapkan perbaikan performa dasar (**T-09** hapus `preload()` 20k pelanggan, **T-08** cache `InvoicePaymentBreakdownChart` & indeks `OverdueInvoicesWidget`, **T-16** hapus indeks duplikat, **T-18** self-host font lokal).
+10. [ ] Terapkan **T-11** (kompresi backup `.sql.gz`, `chmod 0600`, samakan user `scheduler` & `app`, pasang folder backup **off-site / HDD eksternal**), dan **uji restore ke DB kosong** minimal 1 kali di komputer produksi.
+11. [ ] Pastikan `.env.production`: `APP_ENV=production`, `APP_DEBUG=false`, `SESSION_ENCRYPT=true`, `SESSION_SECURE_COOKIE=true` (jika HTTPS), `LOG_STACK=daily`, `TRUSTED_PROXIES` spesifik (bukan `*`). Jalankan `config:cache`, `route:cache`, `view:cache`.
+12. [ ] Siapkan scheduler (`schedule:work` Linux/Docker atau Task Scheduler Windows), uji 1 kali backup otomatis jam `17:30`, dan pastikan disk bebas minimal **3–5x** ukuran backup terkompresi.
+
+---
+
+## H. Roadmap Perbaikan
+
+- **Sebelum go-live (Prioritas P0, ~3–5 hari kerja):**
+  T-01, T-02, T-03, T-04, T-05, T-06, T-07, T-12, T-14, T-15 (kota + label PPN/DPP PDF), T-11 (`gzip` + `chmod 0600` + off-site + permission container), hapus `->preload()` pelanggan/supplier (T-09 bagian awal), self-host font (T-18), dan jalankan `config/route/view:cache` (T-20).
+- **30 hari pertama (Prioritas P1, ~1–2 minggu kerja):**
+  Perbaikan dashboard caching & query `OverdueInvoicesWidget`/`SalesAndPaymentsChart` (T-08), `FULLTEXT` / prefix search (T-09), streaming `exportExcel()` laporan (T-10), guard `updating` pada model terbit + append-only `ActivityLog` + audit perubahan harga manual (T-13), perbaikan `stock:reconcile --fix` & validasi tanggal/persen (T-19), rapikan test konkurensi dari `review-tmp/` + tambah test MySQL restore (T-17), hapus indeks duplikat (T-16), dan tambah `wa.me` template pengingat piutang.
+- **3–6 bulan (Prioritas P2):**
+  Refactor Import Stok Awal ke streaming OpenSpout/CSV + queue job (T-10 penuh), background backup job untuk aksi UI manual (T-11 penuh), retur penjualan/pembelian & hutang supplier, multi-harga per pelanggan, laporan *slow-moving*, dukungan multi-user/role + 2FA, PHP Enum status & `$fillable` eksplisit (T-22), dan strategi arsip tahunan `stock_movements`.
+
+---
+
+## I. Batas Review Ini & Hal yang Perlu Diperiksa Manusia
+
+**Yang tidak sempat / tidak bisa diverifikasi dalam review ini:**
+- **Eksekusi runtime `docker compose build` & `up`:** Dockerfile/Compose direview secara statis (tidak dibuild/dijalankan di sini), termasuk perilaku Apache worker vs `scheduler` pada volume bersama.
+- **Uji UI end-to-end di browser nyata** (layout visual responsif, perilaku Livewire 3/Filament 5 saat jaringan lambat, popup blocker `window.open` pada Tanda Terima, TTFB HTTP Apache produksi).
+- **Skala penuh pada 3 operasi berat:** `exportCsvZip()` pada 500k/2M/3M/400k, `mysql` restore dump **859,3 MB** (baru diuji penuh pada dump 188,62 MB `ce_yuli_review`), dan `InitialStockImportService::preview()` pada 100.000 baris xlsx (baru diuji pada 10.000 baris).
+- **Kesesuaian di lingkungan Windows / Task Scheduler** jika server kantor memakai Windows native (bukan Linux/Docker).
+- **Simulasi listrik mati / disk penuh sungguhan** di tengah transaksi MySQL dan tengah `mysqldump` (hanya direview via kode shutdown handler & uji disk space mock yang sudah ada).
+
+**Yang wajib diperiksa manusia:**
+- **Akuntan / konsultan pajak:** (*perlu diverifikasi akuntan*) tarif & mekanisme PPN terbaru (termasuk aturan **PMK 131/2024** tentang DPP Nilai Lain 11/12 & PPN 12% bila relevan untuk jenis usaha/PKP), cara tampilan DPP/PPN pada faktur yang memakai diskon, apakah faktur non-PPN boleh menampilkan `"PPN 11% Rp 0"`, kewajiban Bea Meterai **UU No. 10/2020** (batas > Rp 5.000.000 untuk dokumen pernyataan jumlah uang/pelunasan), serta aturan Tanda Terima/Tukar Faktur untuk faktur yang sudah dibayar sebagian.
+- **Uji cetak fisik di printer klien:** ukuran kertas A4/A5/Letter, font fallback Linux (`DejaVu Serif`) vs Windows (`Times New Roman`), ukuran kotak meterai fisik (~20×25 mm atau e-meterai), serta keterbacaan cetak multi-halaman (> 1 halaman).
+- **Owner:** keputusan tertulis atas `Faktur Cash` (manual vs otomatis lunas) dan prosedur penyimpanan backup fisik di luar komputer server kantor (mencegah kehilangan data akibat pencurian, kebakaran, atau ransomware).

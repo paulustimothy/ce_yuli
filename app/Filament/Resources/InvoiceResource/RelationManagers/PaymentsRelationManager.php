@@ -14,6 +14,7 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
+use Filament\Support\RawJs;
 use Filament\Tables;
 use Filament\Tables\Table;
 
@@ -51,7 +52,9 @@ class PaymentsRelationManager extends RelationManager
                         DatePicker::make('payment_date')->label('Tanggal')->default(today())->required(),
                         TextInput::make('amount')
                             ->label('Jumlah (Rp)')
-                            ->numeric()
+                            ->integer()
+                            ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                            ->stripCharacters('.')
                             ->minValue(1)
                             ->default(fn () => $this->getOwnerRecord()->remainingAmount())
                             ->required(),

@@ -22,6 +22,7 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
+use Filament\Support\RawJs;
 use Filament\Tables;
 use Filament\Tables\Table;
 use UnitEnum;
@@ -92,7 +93,9 @@ class StockInResource extends Resource
                                 ->required(),
                             TextInput::make('cost_price')
                                 ->label('Harga Modal Satuan (Rp)')
-                                ->numeric()
+                                ->integer()
+                                ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                                ->stripCharacters('.')
                                 ->minValue(0)
                                 ->required(),
                         ]),

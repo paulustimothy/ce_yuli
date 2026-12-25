@@ -34,6 +34,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\FontWeight;
+use Filament\Support\RawJs;
 use Filament\Tables;
 use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
@@ -167,7 +168,9 @@ class InvoiceResource extends Resource
                                 )),
                             TextInput::make('unit_price')
                                 ->label('Harga Satuan (Rp)')
-                                ->numeric()
+                                ->integer()
+                                ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                                ->stripCharacters('.')
                                 ->minValue(0)
                                 ->required()
                                 ->live(onBlur: true)
@@ -183,8 +186,8 @@ class InvoiceResource extends Resource
                         ]),
                     Callout::make('Peringatan Harga di Bawah Modal')
                         ->warning()
-                        ->visible(fn (Get $get): bool => app(InvoiceCalculatorService::class)->belowCostWarnings($get('items') ?? []) !== [])
-                        ->description(fn (Get $get): string => implode('; ', app(InvoiceCalculatorService::class)->belowCostWarnings($get('items') ?? []))),
+                        ->visible(fn (Get $get): bool => app(InvoiceCalculatorService::class)->belowCostWarnings(self::formItems($get)) !== [])
+                        ->description(fn (Get $get): string => implode('; ', app(InvoiceCalculatorService::class)->belowCostWarnings(self::formItems($get)))),
                 ]),
             Section::make('Perhitungan, Pajak & Meterai')
                 ->columns(3)
@@ -196,7 +199,9 @@ class InvoiceResource extends Resource
                         ->live(),
                     TextInput::make('discount_value')
                         ->label('Nilai Diskon')
-                        ->numeric()
+                        ->integer()
+                        ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                        ->stripCharacters('.')
                         ->default(0)
                         ->minValue(0)
                         ->rules([
@@ -328,7 +333,9 @@ class InvoiceResource extends Resource
                             DatePicker::make('payment_date')->label('Tanggal Bayar')->default(today())->required(),
                             TextInput::make('amount')
                                 ->label('Jumlah (Rp)')
-                                ->numeric()
+                                ->integer()
+                                ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                                ->stripCharacters('.')
                                 ->minValue(1)
                                 ->default(fn (Invoice $record) => $record->remainingAmount())
                                 ->required(),
@@ -396,12 +403,27 @@ class InvoiceResource extends Resource
     }
 
     /**
+     * `$get('items')` bypasses child `stripCharacters('.')` casts inside a Repeater.
+     *
+     * @return array<int|string, array<string, mixed>>
+     */
+    private static function formItems(Get $get): array
+    {
+        return array_map(fn (array $row): array => [
+            ...$row,
+            'unit_price' => is_string($row['unit_price'] ?? null)
+                ? (int) str_replace('.', '', $row['unit_price'])
+                : (int) ($row['unit_price'] ?? 0),
+        ], $get('items') ?? []);
+    }
+
+    /**
      * @return array{sub_total: int, discount_amount: int, dpp: int, ppn_amount: int, total: int}
      */
     private static function calculateFormTotals(Get $get): array
     {
         return app(InvoiceCalculatorService::class)->calculateTotals(
-            $get('items') ?? [],
+            self::formItems($get),
             $get('discount_type') ?? 'nominal',
             (int) ($get('discount_value') ?? 0),
             (bool) ($get('ppn_active') ?? true),

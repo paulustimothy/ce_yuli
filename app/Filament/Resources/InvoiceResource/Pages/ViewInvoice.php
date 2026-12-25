@@ -12,6 +12,7 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Support\RawJs;
 
 class ViewInvoice extends ViewRecord
 {
@@ -50,7 +51,9 @@ class ViewInvoice extends ViewRecord
                     DatePicker::make('payment_date')->label('Tanggal Bayar')->default(today())->required(),
                     TextInput::make('amount')
                         ->label('Jumlah (Rp)')
-                        ->numeric()
+                        ->integer()
+                        ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                        ->stripCharacters('.')
                         ->minValue(1)
                         ->default(fn () => $this->record->remainingAmount())
                         ->required(),

@@ -17,6 +17,7 @@ use Filament\Forms\Components\Toggle;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Filament\Support\RawJs;
 use Filament\Tables;
 use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\TernaryFilter;
@@ -74,8 +75,22 @@ class ItemResource extends Resource
             Section::make('Harga & Stok')
                 ->columns(3)
                 ->schema([
-                    TextInput::make('cost_price')->label('Harga Modal (Rp)')->numeric()->required()->default(0)->minValue(0),
-                    TextInput::make('sell_price')->label('Harga Jual (Rp)')->numeric()->required()->default(0)->minValue(0),
+                    TextInput::make('cost_price')
+                        ->label('Harga Modal (Rp)')
+                        ->integer()
+                        ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                        ->stripCharacters('.')
+                        ->required()
+                        ->default(0)
+                        ->minValue(0),
+                    TextInput::make('sell_price')
+                        ->label('Harga Jual (Rp)')
+                        ->integer()
+                        ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                        ->stripCharacters('.')
+                        ->required()
+                        ->default(0)
+                        ->minValue(0),
                     TextInput::make('min_stock')->label('Stok Minimum')->numeric()->default(0)->minValue(0)->step('0.001'),
                     TextInput::make('current_stock')
                         ->label('Stok Saat Ini (Read-Only)')

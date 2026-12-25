@@ -21,6 +21,7 @@ use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\Alignment;
+use Filament\Support\RawJs;
 use UnitEnum;
 
 class CompanySettingsPage extends Page
@@ -84,7 +85,14 @@ class CompanySettingsPage extends Page
                     ->columns(3)
                     ->schema([
                         TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->required()->default(11),
-                        TextInput::make('stamp_duty_threshold')->label('Batas Meterai (Rp)')->numeric()->minValue(0)->required()->default(5000000),
+                        TextInput::make('stamp_duty_threshold')
+                            ->label('Batas Meterai (Rp)')
+                            ->integer()
+                            ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                            ->stripCharacters('.')
+                            ->minValue(0)
+                            ->required()
+                            ->default(5000000),
                         TextInput::make('default_credit_days')->label('Tempo Kredit Default (Hari)')->numeric()->minValue(0)->required()->default(30),
                         Select::make('paper_size')
                             ->label('Ukuran Kertas Cetak')
