@@ -297,9 +297,10 @@ class ReviewFixesTest extends TestCase
         File::put($sqlitePath, '');
 
         $originalDefault = config('database.default');
-        $beforeDirs = File::isDirectory(app(BackupService::class)->backupRoot())
-            ? File::directories(app(BackupService::class)->backupRoot())
-            : [];
+        $originalBackupPath = config('backup.path');
+        $tempBackupRoot = sys_get_temp_dir().'/ce-yuli-review-backup-'.uniqid();
+        File::ensureDirectoryExists($tempBackupRoot);
+        config(['backup.path' => $tempBackupRoot]);
 
         config([
             'database.connections.sqlite_backup_test' => [
@@ -347,16 +348,13 @@ class ReviewFixesTest extends TestCase
             $this->assertSame(1, Item::where('code', 'BK-01')->count());
             $this->assertSame(1, Customer::where('name', 'PT. DATA BACKUP')->count());
         } finally {
-            config(['database.default' => $originalDefault]);
+            config([
+                'database.default' => $originalDefault,
+                'backup.path' => $originalBackupPath,
+            ]);
             DB::purge('sqlite_backup_test');
             @unlink($sqlitePath);
-
-            $afterDirs = File::isDirectory(app(BackupService::class)->backupRoot())
-                ? File::directories(app(BackupService::class)->backupRoot())
-                : [];
-            foreach (array_diff($afterDirs, $beforeDirs) as $createdDir) {
-                File::deleteDirectory($createdDir);
-            }
+            File::deleteDirectory($tempBackupRoot);
         }
     }
 

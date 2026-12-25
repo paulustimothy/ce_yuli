@@ -29,8 +29,7 @@ class BackupWp3HardeningTest extends TestCase
 
     private User $owner;
 
-    /** @var array<int, string> */
-    private array $beforeBackupDirs = [];
+    private string $tempBackupRoot = '';
 
     protected function setUp(): void
     {
@@ -45,18 +44,16 @@ class BackupWp3HardeningTest extends TestCase
         ]);
         $this->actingAs($this->owner);
 
-        $root = app(BackupService::class)->backupRoot();
-        $this->beforeBackupDirs = File::isDirectory($root) ? File::directories($root) : [];
+        $this->tempBackupRoot = sys_get_temp_dir().'/ce-yuli-backup-wp3-'.uniqid();
+        File::ensureDirectoryExists($this->tempBackupRoot);
+        config(['backup.path' => $this->tempBackupRoot]);
     }
 
     protected function tearDown(): void
     {
         Carbon::setTestNow();
-        $root = app(BackupService::class)->backupRoot();
-        if (File::isDirectory($root)) {
-            foreach (array_diff(File::directories($root), $this->beforeBackupDirs) as $dir) {
-                File::deleteDirectory($dir);
-            }
+        if ($this->tempBackupRoot !== '' && File::isDirectory($this->tempBackupRoot)) {
+            File::deleteDirectory($this->tempBackupRoot);
         }
 
         parent::tearDown();
@@ -68,6 +65,7 @@ class BackupWp3HardeningTest extends TestCase
         $res = $service->run(true);
 
         $root = $service->backupRoot();
+        $this->assertSame($this->tempBackupRoot, $root);
         $this->assertFileExists($root.'/.htaccess');
         $htaccess = File::get($root.'/.htaccess');
         $this->assertStringContainsString('Require all denied', $htaccess);

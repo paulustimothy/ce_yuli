@@ -30,8 +30,7 @@ class BackupHardeningTest extends TestCase
 
     private User $owner;
 
-    /** @var array<int, string> */
-    private array $beforeBackupDirs = [];
+    private string $tempBackupRoot = '';
 
     protected function setUp(): void
     {
@@ -46,17 +45,15 @@ class BackupHardeningTest extends TestCase
         ]);
         $this->actingAs($this->owner);
 
-        $root = app(BackupService::class)->backupRoot();
-        $this->beforeBackupDirs = File::isDirectory($root) ? File::directories($root) : [];
+        $this->tempBackupRoot = sys_get_temp_dir().'/ce-yuli-backup-hardening-'.uniqid();
+        File::ensureDirectoryExists($this->tempBackupRoot);
+        config(['backup.path' => $this->tempBackupRoot]);
     }
 
     protected function tearDown(): void
     {
-        $root = app(BackupService::class)->backupRoot();
-        if (File::isDirectory($root)) {
-            foreach (array_diff(File::directories($root), $this->beforeBackupDirs) as $dir) {
-                File::deleteDirectory($dir);
-            }
+        if ($this->tempBackupRoot !== '' && File::isDirectory($this->tempBackupRoot)) {
+            File::deleteDirectory($this->tempBackupRoot);
         }
 
         parent::tearDown();
@@ -255,6 +252,7 @@ PHP
             $process = new Process([PHP_BINARY, $scriptPath], base_path(), [
                 'DB_CONNECTION' => 'sqlite',
                 'DB_DATABASE' => $sqlitePath,
+                'BACKUP_PATH' => $this->tempBackupRoot,
             ]);
             $process->run();
 

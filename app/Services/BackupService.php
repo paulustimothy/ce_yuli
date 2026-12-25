@@ -29,7 +29,9 @@ class BackupService
 
     public function backupRoot(): string
     {
-        return storage_path('app/backups');
+        $configured = trim((string) config('backup.path', ''));
+
+        return $configured !== '' ? rtrim($configured, '/\\') : storage_path('app/backups');
     }
 
     public function ensureProtectedBackupRoot(): string

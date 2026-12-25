@@ -361,13 +361,13 @@ class ServerDiagnosticsService
         $baseUrl = rtrim((string) config('app.url'), '/');
         $timeout = max(1, (int) config('diagnostics.exposure_timeout_seconds', 3));
 
-        $paths = [
+        $paths = array_filter([
             '/.env',
             '/storage/logs/laravel.log',
             '/composer.json',
             '/vendor/autoload.php',
             $this->backupExposureRelativePath(),
-        ];
+        ]);
 
         $checks = [];
         foreach (array_unique($paths) as $path) {
@@ -569,7 +569,7 @@ class ServerDiagnosticsService
         return ['files' => $files, 'bytes' => $bytes];
     }
 
-    private function backupExposureRelativePath(): string
+    private function backupExposureRelativePath(): ?string
     {
         $backupRoot = str_replace('\\', '/', app(BackupService::class)->backupRoot());
         $basePath = rtrim(str_replace('\\', '/', base_path()), '/');
@@ -578,7 +578,7 @@ class ServerDiagnosticsService
             return '/'.ltrim(substr($backupRoot, strlen($basePath)), '/').'/';
         }
 
-        return '/storage/app/backups/';
+        return null;
     }
 
     public static function parseIniBytes(string $value): int
