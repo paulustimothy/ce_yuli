@@ -367,4 +367,28 @@ class DocumentAndStockFlowTest extends TestCase
         $this->assertSame(11000, $quotation->ppn_amount);
         $this->assertSame(111000, $quotation->total);
     }
+
+    public function test_default_ppn_active_setting_controls_new_invoice_and_quotation_forms(): void
+    {
+        $user = User::create([
+            'name' => 'Owner',
+            'email' => 'owner-ppn@toko.local',
+            'password' => 'Owner12345!',
+            'role' => 'owner',
+        ]);
+        $this->actingAs($user);
+
+        $this->assertTrue(Setting::current()->default_ppn_active);
+        Livewire::test(CreateInvoice::class)->assertSet('data.ppn_active', true);
+        Livewire::test(CreateQuotation::class)->assertSet('data.ppn_active', true);
+
+        Livewire::test(CompanySettingsPage::class)
+            ->set('data.default_ppn_active', false)
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertFalse(Setting::current()->fresh()->default_ppn_active);
+        Livewire::test(CreateInvoice::class)->assertSet('data.ppn_active', false);
+        Livewire::test(CreateQuotation::class)->assertSet('data.ppn_active', false);
+    }
 }

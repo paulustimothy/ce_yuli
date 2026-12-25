@@ -20,6 +20,7 @@ class Setting extends Model
         return [
             'show_logo_on_print' => 'boolean',
             'ppn_rate' => 'float',
+            'default_ppn_active' => 'boolean',
             'stamp_duty_threshold' => 'integer',
             'default_credit_days' => 'integer',
             'allow_negative_stock' => 'boolean',
@@ -49,6 +50,7 @@ class Setting extends Model
             'company_name' => 'PT. NAMA PERUSAHAAN',
             'company_tagline' => 'General Sparepart & Technical Supply',
             'ppn_rate' => 11.00,
+            'default_ppn_active' => true,
             'stamp_duty_threshold' => 5000000,
             'default_credit_days' => 30,
             'paper_size' => 'A4',

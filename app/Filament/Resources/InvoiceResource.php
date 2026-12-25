@@ -213,7 +213,7 @@ class InvoiceResource extends Resource
                         ])
                         ->dehydrateStateUsing(fn ($state): int => (int) ($state ?? 0))
                         ->live(onBlur: true),
-                    Toggle::make('ppn_active')->label('PPN Aktif')->default(true)->live(),
+                    Toggle::make('ppn_active')->label('PPN Aktif')->default($setting->default_ppn_active)->live(),
                     TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->default($setting->ppn_rate)->required()->live(onBlur: true),
                     Select::make('stamp_duty_override')
                         ->label('Area Meterai')
@@ -426,7 +426,7 @@ class InvoiceResource extends Resource
             self::formItems($get),
             $get('discount_type') ?? 'nominal',
             (int) ($get('discount_value') ?? 0),
-            (bool) ($get('ppn_active') ?? true),
+            (bool) ($get('ppn_active') ?? Setting::current()->default_ppn_active),
             (float) ($get('ppn_rate') ?? 11),
         );
     }

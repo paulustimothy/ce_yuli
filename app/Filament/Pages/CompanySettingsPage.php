@@ -85,6 +85,10 @@ class CompanySettingsPage extends Page
                     ->columns(3)
                     ->schema([
                         TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->required()->default(11),
+                        Toggle::make('default_ppn_active')
+                            ->label('PPN aktif secara default')
+                            ->helperText('Nilai awal PPN pada form Faktur dan Penawaran baru.')
+                            ->default(true),
                         TextInput::make('stamp_duty_threshold')
                             ->label('Batas Meterai (Rp)')
                             ->integer()

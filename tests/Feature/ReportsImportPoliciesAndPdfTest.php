@@ -345,6 +345,17 @@ class ReportsImportPoliciesAndPdfTest extends TestCase
             $this->assertStringContainsString('DIBATALKAN', view('pdf.invoice', ['invoice' => $invVoid, 'setting' => $setting, 'isTest' => false])->render());
             $this->assertStringContainsString('DIBATALKAN', view('pdf.delivery_note', ['deliveryNote' => $dnVoid, 'setting' => $setting])->render());
             $this->assertStringContainsString('DIBATALKAN', view('pdf.quotation', ['quotation' => $qVoid, 'setting' => $setting])->render());
+
+            // PDF Penawaran tanpa PPN tidak mencetak baris PPN
+            $qNoPpn = new Quotation(['status' => 'terbit', 'sub_total' => 100000, 'discount_amount' => 0, 'ppn_active' => false, 'ppn_rate' => 11, 'ppn_amount' => 0, 'total' => 100000]);
+            $qNoPpn->setRelation('items', collect());
+            $this->assertStringNotContainsString('PPN 11%', view('pdf.quotation', ['quotation' => $qNoPpn, 'setting' => $setting])->render());
+
+            $qWithPpn = new Quotation(['status' => 'terbit', 'sub_total' => 100000, 'discount_amount' => 0, 'ppn_active' => true, 'ppn_rate' => 11, 'ppn_amount' => 11000, 'total' => 111000]);
+            $qWithPpn->setRelation('items', collect());
+            $qWithPpnHtml = view('pdf.quotation', ['quotation' => $qWithPpn, 'setting' => $setting])->render();
+            $this->assertStringContainsString('PPN 11%', $qWithPpnHtml);
+            $this->assertStringContainsString('11.000', $qWithPpnHtml);
         } finally {
             @unlink($logoFull);
         }

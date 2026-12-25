@@ -144,7 +144,9 @@
                 <table class="totals-inner">
                     <tr><td class="totals-label">Sub Total</td><td class="totals-rp bold">Rp</td><td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($quotation->sub_total) }}</td></tr>
                     <tr><td class="totals-label">{{ $quotation->discount_amount > 0 ? 'Diskon' : '' }}&nbsp;</td><td class="totals-rp">{{ $quotation->discount_amount > 0 ? 'Rp' : '' }}&nbsp;</td><td class="totals-val">{{ $quotation->discount_amount > 0 ? \App\Helpers\FormatHelper::number($quotation->discount_amount) : '' }}&nbsp;</td></tr>
-                    <tr><td class="totals-label">{{ $ppnLabel }}</td><td class="totals-rp bold">Rp</td><td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($quotation->ppn_active ? $quotation->ppn_amount : 0) }}</td></tr>
+                    @if($quotation->ppn_active)
+                        <tr><td class="totals-label">{{ $ppnLabel }}</td><td class="totals-rp bold">Rp</td><td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($quotation->ppn_amount) }}</td></tr>
+                    @endif
                     <tr><td class="totals-label bold">Total</td><td class="totals-rp bold">Rp</td><td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($quotation->total) }}</td></tr>
                 </table>
             </td>
