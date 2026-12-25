@@ -68,6 +68,10 @@ class ItemResource extends Resource
                         ->image()
                         ->acceptedFileTypes(['image/png', 'image/jpeg', 'image/webp'])
                         ->maxSize(2048)
+                        ->automaticallyResizeImagesMode('contain')
+                        ->automaticallyResizeImagesToWidth('1024')
+                        ->automaticallyResizeImagesToHeight('1024')
+                        ->automaticallyUpscaleImagesWhenResizing(false)
                         ->directory('items')
                         ->disk('public')
                         ->columnSpanFull(),

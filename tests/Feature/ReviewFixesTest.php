@@ -507,8 +507,11 @@ class ReviewFixesTest extends TestCase
             ->assertStatus(200)
             ->assertActionExists('restoreUpload');
 
-        // ItemResource has image_path form field & CreateInvoice customer_id has createOption modal
-        Livewire::test(CreateItem::class)->assertFormFieldExists('image_path');
+        // ItemResource has image_path form field configured to resize to max 1024px & CreateInvoice customer_id has createOption modal
+        Livewire::test(CreateItem::class)->assertFormFieldExists('image_path', fn ($field): bool => $field->getAutomaticallyResizeImagesMode() === 'contain'
+            && $field->getAutomaticallyResizeImagesWidth() === '1024'
+            && $field->getAutomaticallyResizeImagesHeight() === '1024'
+            && $field->shouldAutomaticallyUpscaleImagesWhenResizing() === false);
         Livewire::test(CreateInvoice::class)->assertFormFieldExists('customer_id');
 
         // Non-owner cannot print PDFs
