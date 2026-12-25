@@ -57,8 +57,8 @@
     <table class="receipt-table">
         <thead>
             <tr class="recipient-row">
-                <th colspan="2" style="width: 26%;">Kepada Yth :</th>
-                <th colspan="3" style="width: 74%;">
+                <th colspan="2" style="width: 20%;">Kepada Yth :</th>
+                <th colspan="4" style="width: 80%;">
                     <div class="bold italic">{{ $customer->name }}</div>
                     @if($customer->address)
                         <div class="bold">{!! nl2br(e($customer->address)) !!}</div>
@@ -66,11 +66,12 @@
                 </th>
             </tr>
             <tr class="col-header">
-                <th style="width: 7%;">No.</th>
-                <th style="width: 19%;">Tanggal</th>
-                <th style="width: 19%;">No. Faktur</th>
-                <th style="width: 25%;">Jumlah</th>
-                <th style="width: 30%;">&nbsp;</th>
+                <th style="width: 6%;">No.</th>
+                <th style="width: 14%;">Tanggal</th>
+                <th style="width: 16%;">No. Faktur</th>
+                <th style="width: 21%;">Total</th>
+                <th style="width: 21%;">Sudah Dibayar</th>
+                <th style="width: 22%;">Sisa Tagihan</th>
             </tr>
         </thead>
         <tbody>
@@ -80,13 +81,15 @@
                     <td class="text-center">{{ $invoice->date->format('j-M-y') }}</td>
                     <td class="text-center">{{ $invoice->number }}</td>
                     <td class="text-right">{{ \App\Helpers\FormatHelper::number($invoice->total) }}</td>
-                    <td>&nbsp;</td>
+                    <td class="text-right">{{ \App\Helpers\FormatHelper::number($invoice->paid_amount) }}</td>
+                    <td class="text-right">{{ \App\Helpers\FormatHelper::number($invoice->remainingAmount()) }}</td>
                 </tr>
             @endforeach
             <tr class="total-row">
-                <td colspan="3" class="text-center">Total</td>
+                <td colspan="3" class="text-center">Jumlah</td>
                 <td class="text-right">{{ \App\Helpers\FormatHelper::number($totalAmount) }}</td>
-                <td>&nbsp;</td>
+                <td class="text-right">{{ \App\Helpers\FormatHelper::number($paidAmount) }}</td>
+                <td class="text-right">{{ \App\Helpers\FormatHelper::number($remainingAmount) }}</td>
             </tr>
         </tbody>
     </table>
