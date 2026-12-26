@@ -97,6 +97,9 @@
             <table class="meta-table">
                 <tr><td style="width: 135px;">PENAWARAN NO.</td><td style="width: 12px;">:</td><td class="bold">{{ $quotation->number ?? '(DRAFT)' }}</td></tr>
                 <tr><td>TANGGAL</td><td>:</td><td>{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->date) }}</td></tr>
+                @if($quotation->revised_at)
+                    <tr><td>TANGGAL REVISI</td><td>:</td><td>{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->revised_at) }}</td></tr>
+                @endif
                 <tr><td>BERLAKU SAMPAI</td><td>:</td><td>{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->valid_until) }}</td></tr>
                 <tr><td>PERIHAL</td><td>:</td><td>{{ $quotation->subject ?: '-' }}</td></tr>
                 <tr><td>PEMBAYARAN</td><td>:</td><td>{{ $quotation->payment_type === 'credit' ? 'Kredit' : 'Cash' }}</td></tr>

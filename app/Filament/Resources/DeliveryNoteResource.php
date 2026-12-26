@@ -26,6 +26,7 @@ use Filament\Schemas\Schema;
 use Filament\Tables;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\HtmlString;
 use UnitEnum;
 
 class DeliveryNoteResource extends Resource
@@ -173,6 +174,18 @@ class DeliveryNoteResource extends Resource
                         }),
                 ])->tooltip('Aksi'),
             ]);
+    }
+
+    public static function saveAndPrintSummary(array $rawState): HtmlString
+    {
+        $customer = filled($rawState['customer_name'] ?? null) ? (string) $rawState['customer_name'] : '-';
+        $lineCount = count(array_filter($rawState['items'] ?? [], 'is_array'));
+
+        return new HtmlString(implode('<br>', [
+            '<strong>Pelanggan:</strong> '.e($customer),
+            '<strong>Jumlah baris:</strong> '.$lineCount.' barang',
+            '<br>Setelah terbit, surat jalan <strong>tidak bisa diedit</strong> (hanya bisa dibatalkan/void).',
+        ]));
     }
 
     public static function getPages(): array

@@ -28,6 +28,7 @@ class Quotation extends Model
             'ppn_amount' => 'integer',
             'total' => 'integer',
             'issued_at' => 'datetime',
+            'revised_at' => 'datetime',
             'voided_at' => 'datetime',
         ];
     }

@@ -14,7 +14,7 @@ trait HasDocumentLifecycle
         static::saving(function (Model $model): void {
             $date = $model->getAttribute('date');
 
-            if ($date !== null && ! $model->isDirty('doc_year') && ($model->getAttribute('doc_year') === null || $model->isDirty('date'))) {
+            if ($date !== null && ! $model->isDirty('doc_year') && ($model->getAttribute('doc_year') === null || ($model->isDirty('date') && $model->getOriginal('number') === null))) {
                 $model->setAttribute('doc_year', (int) Carbon::parse($date)->format('Y'));
             }
         });

@@ -40,6 +40,7 @@ use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\HtmlString;
 use UnitEnum;
 
 class InvoiceResource extends Resource
@@ -393,6 +394,10 @@ class InvoiceResource extends Resource
             (float) $record->ppn_rate,
         );
 
+        foreach ($record->items->values() as $idx => $line) {
+            $line->update(['sub_total' => $totals['line_subtotals'][$idx]]);
+        }
+
         $record->update([
             'sub_total' => $totals['sub_total'],
             'discount_amount' => $totals['discount_amount'],
@@ -402,19 +407,59 @@ class InvoiceResource extends Resource
         ]);
     }
 
+    public static function saveAndPrintSummary(array $rawState): HtmlString
+    {
+        $customer = filled($rawState['customer_name'] ?? null) ? (string) $rawState['customer_name'] : '-';
+        $items = array_filter($rawState['items'] ?? [], 'is_array');
+        $lineCount = count($items);
+        $ppnActive = (bool) ($rawState['ppn_active'] ?? Setting::current()->default_ppn_active);
+        $ppnRate = (float) ($rawState['ppn_rate'] ?? Setting::current()->ppn_rate);
+        $ppnLabel = $ppnActive
+            ? 'Aktif ('.rtrim(rtrim(number_format($ppnRate, 2, ',', '.'), '0'), ',').'%)'
+            : 'Nonaktif';
+
+        $totals = app(InvoiceCalculatorService::class)->calculateTotals(
+            self::normalizeItems($items),
+            $rawState['discount_type'] ?? 'nominal',
+            self::parseRupiah($rawState['discount_value'] ?? 0),
+            $ppnActive,
+            $ppnRate,
+        );
+
+        return new HtmlString(implode('<br>', [
+            '<strong>Pelanggan:</strong> '.e($customer),
+            '<strong>Jumlah baris:</strong> '.$lineCount.' barang',
+            '<strong>Total:</strong> '.e(FormatHelper::rupiah($totals['total'])),
+            '<strong>PPN:</strong> '.e($ppnLabel),
+            '<br>Setelah terbit, faktur <strong>tidak bisa diedit</strong> (hanya bisa dibatalkan/void).',
+        ]));
+    }
+
+    public static function parseRupiah(mixed $value): int
+    {
+        return is_string($value) ? (int) str_replace('.', '', $value) : (int) ($value ?? 0);
+    }
+
     /**
      * `$get('items')` bypasses child `stripCharacters('.')` casts inside a Repeater.
      *
+     * @param  array<int|string, array<string, mixed>>  $items
+     * @return array<int|string, array<string, mixed>>
+     */
+    private static function normalizeItems(array $items): array
+    {
+        return array_map(fn (array $row): array => [
+            ...$row,
+            'unit_price' => self::parseRupiah($row['unit_price'] ?? 0),
+        ], $items);
+    }
+
+    /**
      * @return array<int|string, array<string, mixed>>
      */
     private static function formItems(Get $get): array
     {
-        return array_map(fn (array $row): array => [
-            ...$row,
-            'unit_price' => is_string($row['unit_price'] ?? null)
-                ? (int) str_replace('.', '', $row['unit_price'])
-                : (int) ($row['unit_price'] ?? 0),
-        ], $get('items') ?? []);
+        return self::normalizeItems($get('items') ?? []);
     }
 
     /**
@@ -425,7 +470,7 @@ class InvoiceResource extends Resource
         return app(InvoiceCalculatorService::class)->calculateTotals(
             self::formItems($get),
             $get('discount_type') ?? 'nominal',
-            (int) ($get('discount_value') ?? 0),
+            self::parseRupiah($get('discount_value') ?? 0),
             (bool) ($get('ppn_active') ?? Setting::current()->default_ppn_active),
             (float) ($get('ppn_rate') ?? 11),
         );

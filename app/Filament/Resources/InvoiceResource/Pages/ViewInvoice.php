@@ -12,7 +12,9 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Support\Enums\Size;
 use Filament\Support\RawJs;
+use Illuminate\Support\HtmlString;
 
 class ViewInvoice extends ViewRecord
 {
@@ -25,13 +27,23 @@ class ViewInvoice extends ViewRecord
             Actions\Action::make('pdf')
                 ->label('Cetak PDF')
                 ->icon('heroicon-o-printer')
-                ->color('gray')
+                ->color('primary')
+                ->size(Size::Large)
                 ->url(fn () => route('print.invoice', $this->record), shouldOpenInNewTab: true),
             Actions\Action::make('issue')
                 ->label('Terbitkan')
                 ->color('success')
                 ->icon('heroicon-o-check-circle')
                 ->requiresConfirmation()
+                ->modalHeading('Konfirmasi Terbitkan Faktur')
+                ->modalDescription(fn (): HtmlString => InvoiceResource::saveAndPrintSummary([
+                    'customer_name' => $this->record->customer_name,
+                    'items' => $this->record->items->toArray(),
+                    'discount_type' => $this->record->discount_type,
+                    'discount_value' => $this->record->discount_value,
+                    'ppn_active' => $this->record->ppn_active,
+                    'ppn_rate' => $this->record->ppn_rate,
+                ]))
                 ->visible(fn () => $this->record->status === 'draft')
                 ->action(function (): void {
                     try {
@@ -45,7 +57,7 @@ class ViewInvoice extends ViewRecord
             Actions\Action::make('pay')
                 ->label('Catat Pembayaran')
                 ->icon('heroicon-o-banknotes')
-                ->color('primary')
+                ->color('success')
                 ->visible(fn () => $this->record->status === 'terbit' && $this->record->payment_status !== 'lunas')
                 ->form([
                     DatePicker::make('payment_date')->label('Tanggal Bayar')->default(today())->required(),

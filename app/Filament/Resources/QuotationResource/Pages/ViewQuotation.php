@@ -10,6 +10,7 @@ use Filament\Actions;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Support\Enums\Size;
 
 class ViewQuotation extends ViewRecord
 {
@@ -18,26 +19,13 @@ class ViewQuotation extends ViewRecord
     protected function getHeaderActions(): array
     {
         return [
-            Actions\EditAction::make()->visible(fn () => $this->record->status === 'draft'),
+            Actions\EditAction::make()->visible(fn () => QuotationResource::canEdit($this->record)),
             Actions\Action::make('pdf')
                 ->label('Cetak PDF')
                 ->icon('heroicon-o-printer')
-                ->color('gray')
+                ->color('primary')
+                ->size(Size::Large)
                 ->url(fn () => route('print.quotation', $this->record), shouldOpenInNewTab: true),
-            Actions\Action::make('issue')
-                ->label('Terbitkan')
-                ->color('success')
-                ->requiresConfirmation()
-                ->visible(fn () => $this->record->status === 'draft')
-                ->action(function (): void {
-                    try {
-                        app(DocumentTransitionService::class)->issueQuotation($this->record);
-                        Notification::make()->title('Penawaran diterbitkan')->success()->send();
-                        $this->refreshFormData(['number', 'status']);
-                    } catch (\Throwable $e) {
-                        Notification::make()->title($e->getMessage())->danger()->send();
-                    }
-                }),
             Actions\Action::make('approve')
                 ->label('Tandai Disetujui')
                 ->color('success')

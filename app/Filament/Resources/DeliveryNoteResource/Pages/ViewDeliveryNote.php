@@ -9,6 +9,8 @@ use Filament\Actions;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Support\Enums\Size;
+use Illuminate\Support\HtmlString;
 
 class ViewDeliveryNote extends ViewRecord
 {
@@ -21,12 +23,18 @@ class ViewDeliveryNote extends ViewRecord
             Actions\Action::make('pdf')
                 ->label('Cetak PDF')
                 ->icon('heroicon-o-printer')
-                ->color('gray')
+                ->color('primary')
+                ->size(Size::Large)
                 ->url(fn () => route('print.delivery-note', $this->record), shouldOpenInNewTab: true),
             Actions\Action::make('issue')
                 ->label('Terbitkan')
                 ->color('success')
                 ->requiresConfirmation()
+                ->modalHeading('Konfirmasi Terbitkan Surat Jalan')
+                ->modalDescription(fn (): HtmlString => DeliveryNoteResource::saveAndPrintSummary([
+                    'customer_name' => $this->record->customer_name,
+                    'items' => $this->record->items->toArray(),
+                ]))
                 ->visible(fn () => $this->record->status === 'draft')
                 ->action(function (): void {
                     try {
@@ -39,7 +47,7 @@ class ViewDeliveryNote extends ViewRecord
                 }),
             Actions\Action::make('convert_inv')
                 ->label('Convert ke Faktur')
-                ->color('primary')
+                ->color('success')
                 ->requiresConfirmation()
                 ->visible(fn (): bool => $this->record->status === 'terbit' && ! $this->record->hasActiveInvoice())
                 ->action(function () {

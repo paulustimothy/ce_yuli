@@ -56,7 +56,7 @@ class QuotationResource extends Resource
             Section::make('Informasi Penawaran')
                 ->columns(2)
                 ->schema([
-                    TextInput::make('number')->label('No. Penawaran')->disabled()->placeholder('Otomatis saat Terbit'),
+                    TextInput::make('number')->label('No. Penawaran')->disabled()->placeholder('Otomatis saat disimpan'),
                     DatePicker::make('date')->label('Tanggal')->default(today())->required(),
                     DatePicker::make('valid_until')
                         ->label('Berlaku Sampai')
@@ -226,20 +226,6 @@ class QuotationResource extends Resource
                         ->icon('heroicon-o-printer')
                         ->color('gray')
                         ->url(fn (Quotation $record) => route('print.quotation', $record), shouldOpenInNewTab: true),
-                    Action::make('issue')
-                        ->label('Terbitkan')
-                        ->icon('heroicon-o-check-circle')
-                        ->color('success')
-                        ->requiresConfirmation()
-                        ->visible(fn (Quotation $record) => $record->status === 'draft')
-                        ->action(function (Quotation $record): void {
-                            try {
-                                app(DocumentTransitionService::class)->issueQuotation($record);
-                                Notification::make()->title('Penawaran diterbitkan')->success()->send();
-                            } catch (\Throwable $e) {
-                                Notification::make()->title($e->getMessage())->danger()->send();
-                            }
-                        }),
                     Action::make('convert_sj')
                         ->label('→ Surat Jalan')
                         ->icon('heroicon-o-truck')
@@ -304,6 +290,10 @@ class QuotationResource extends Resource
             (bool) $record->ppn_active,
             (float) $record->ppn_rate,
         );
+
+        foreach ($record->items->values() as $idx => $line) {
+            $line->update(['sub_total' => $totals['line_subtotals'][$idx]]);
+        }
 
         $record->update([
             'sub_total' => $totals['sub_total'],

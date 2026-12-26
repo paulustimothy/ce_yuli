@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\QuotationResource\Pages;
 
 use App\Filament\Resources\QuotationResource;
+use App\Services\DocumentTransitionService;
 use Filament\Resources\Pages\CreateRecord;
 
 class CreateQuotation extends CreateRecord
@@ -19,6 +20,11 @@ class CreateQuotation extends CreateRecord
 
     protected function afterCreate(): void
     {
-        QuotationResource::syncRecordTotals($this->record);
+        app(DocumentTransitionService::class)->issueQuotation($this->record);
+    }
+
+    protected function getRedirectUrl(): string
+    {
+        return QuotationResource::getUrl('view', ['record' => $this->record]);
     }
 }
