@@ -143,10 +143,10 @@ class PdfPrintController extends Controller
     private function renderPdf(string $view, array $data, string $filename, string $paperSize): Response
     {
         [$size, $orientation] = match ($paperSize) {
+            'A4' => ['a4', 'portrait'],
             'Letter' => ['letter', 'portrait'],
             'A5' => ['a5', 'landscape'],
-            'HalfLetter' => [[0, 0, 612, 396], 'portrait'],
-            default => ['a4', 'portrait'],
+            default => [[0, 0, 612, 396], 'portrait'],
         };
 
         return Pdf::loadView($view, $data)

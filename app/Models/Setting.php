@@ -53,7 +53,7 @@ class Setting extends Model
             'default_ppn_active' => true,
             'stamp_duty_threshold' => 5000000,
             'default_credit_days' => 30,
-            'paper_size' => 'A4',
+            'paper_size' => 'HalfLetter',
             'backup_time' => '17:30',
         ])->refresh();
 
