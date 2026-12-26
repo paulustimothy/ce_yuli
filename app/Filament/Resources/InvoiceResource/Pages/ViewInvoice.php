@@ -105,6 +105,7 @@ class ViewInvoice extends ViewRecord
                         Notification::make()->title($e->getMessage())->danger()->send();
                     }
                 }),
+            Actions\DeleteAction::make(),
         ];
     }
 }

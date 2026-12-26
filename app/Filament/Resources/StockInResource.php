@@ -10,6 +10,7 @@ use App\Services\DocumentTransitionService;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
+use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
@@ -163,6 +164,7 @@ class StockInResource extends Resource
                                 Notification::make()->title($e->getMessage())->danger()->send();
                             }
                         }),
+                    DeleteAction::make(),
                 ])->tooltip('Aksi'),
             ]);
     }

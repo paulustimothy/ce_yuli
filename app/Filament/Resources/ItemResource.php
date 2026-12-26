@@ -96,6 +96,14 @@ class ItemResource extends Resource
                         ->default(0)
                         ->minValue(0),
                     TextInput::make('min_stock')->label('Stok Minimum')->numeric()->default(0)->minValue(0)->step('0.001'),
+                    TextInput::make('initial_stock')
+                        ->label('Stok Awal')
+                        ->helperText('Opsional. Hanya diisi saat tambah item pertama kali.')
+                        ->numeric()
+                        ->default(0)
+                        ->minValue(0)
+                        ->step('0.001')
+                        ->visibleOn('create'),
                     TextInput::make('current_stock')
                         ->label('Stok Saat Ini (Read-Only)')
                         ->disabled()

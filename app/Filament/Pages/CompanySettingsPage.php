@@ -104,6 +104,7 @@ class CompanySettingsPage extends Page
                                 'A4' => 'A4 (Portrait)',
                                 'Letter' => 'Letter (Portrait)',
                                 'A5' => 'A5 (Landscape)',
+                                'HalfLetter' => 'Continuous Form 9.5" × 5.5" (Area Cetak 8.5" × 5.5")',
                             ])
                             ->required(),
                         Toggle::make('allow_negative_stock')

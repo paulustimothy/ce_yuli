@@ -4,46 +4,44 @@
 <meta charset="UTF-8">
 <title>Surat Penawaran {{ $quotation->number ?? 'DRAFT' }}</title>
 <style>
-    @page { margin: 14mm 15mm; }
-    body { font-family: "Times New Roman", DejaVu Serif, serif; font-size: 11px; color: #111; margin: 0; }
+    @page { margin: 8mm 10mm; }
+    body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9px; color: #111; margin: 0; line-height: 1.25; }
     table { border-collapse: collapse; width: 100%; }
     .watermark {
         position: fixed; top: 40%; left: 0; right: 0; text-align: center; transform: rotate(-28deg);
-        font-size: 68px; font-weight: bold; color: rgba(200, 0, 0, 0.22);
+        font-size: 64px; font-weight: bold; color: rgba(200, 0, 0, 0.22);
         letter-spacing: 6px; z-index: 999; pointer-events: none;
     }
-    .kop-title { font-size: 14px; font-weight: bold; text-transform: uppercase; }
-    .kop-sub { font-size: 12px; text-transform: uppercase; margin-top: 2px; }
-    .kop-contact { font-size: 9.5px; margin-top: 2px; color: #333; }
-    .double-line { border-top: 2px solid #000; border-bottom: 1px solid #000; height: 2px; margin: 6px 0 10px 0; }
-    .doc-title { text-align: center; font-size: 13px; font-weight: bold; text-transform: uppercase; margin-bottom: 10px; text-decoration: underline; }
-    .customer-box { border: 1.5px solid #000; padding: 6px 8px; vertical-align: top; font-size: 10px; line-height: 1.35; }
-    .meta-table td { padding: 2px 3px; font-size: 11px; vertical-align: top; }
-    .items-table { margin-top: 10px; }
+    .doc-title { font-size: 13px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.4px; }
+    .kop-title { font-size: 10.5px; font-weight: bold; text-transform: uppercase; }
+    .kop-contact { font-size: 8px; color: #333; margin-top: 1px; }
+    .header-meta { border-top: 1px solid #000; margin-top: 4px; padding-top: 3px; font-size: 8.5px; }
+    .header-meta td { padding: 1px 0; vertical-align: top; }
+    .items-table { margin-top: 4px; }
     .items-table thead { display: table-header-group; }
     .items-table th {
-        padding: 7px 6px; font-size: 11px; font-weight: bold;
-        border-top: 1.5px solid #000; border-bottom: 1.5px solid #000;
+        padding: 3px 4px; font-size: 8.5px; font-weight: bold;
+        border-top: 1.5px solid #000; border-bottom: 1.5px double #000;
     }
-    .items-table th:first-child { border-left: 1.5px solid #000; }
-    .items-table th:last-child { border-right: 1.5px solid #000; }
-    .items-table tbody td { padding: 6px 6px; vertical-align: top; font-size: 10.5px; }
+    .items-table tbody td { padding: 2px 4px; vertical-align: top; font-size: 8.5px; line-height: 1.2; }
     .items-table tbody tr { page-break-inside: avoid; }
-    .summary-section { margin-top: 18px; page-break-inside: avoid; }
-    .terbilang-box { border: 1px solid #000; padding: 6px 8px; vertical-align: top; width: 52%; }
-    .totals-box { border: 1px solid #000; width: 48%; vertical-align: top; padding: 0; }
-    .totals-inner td { padding: 3px 6px; font-size: 10.5px; border-bottom: 1px solid #000; }
-    .totals-inner tr:last-child td { border-bottom: none; }
-    .totals-label { width: 45%; border-right: 1px solid #000; }
-    .totals-rp { width: 12%; }
-    .totals-val { width: 43%; text-align: right; }
-    .terms-box { margin-top: 12px; font-size: 10px; line-height: 1.4; page-break-inside: avoid; }
-    .footer-table { margin-top: 20px; page-break-inside: avoid; }
-    .sign-space { height: 50px; }
+    .bottom-section { margin-top: 6px; border-top: 1px solid #000; padding-top: 5px; page-break-inside: avoid; }
+    .bottom-section td { vertical-align: top; font-size: 8.5px; }
+    .sign-space { height: 34px; }
+    .kv-table td { padding: 1px 2px; font-size: 8.5px; vertical-align: top; }
+    .kv-label { width: 72px; white-space: nowrap; }
+    .kv-colon { width: 8px; text-align: center; }
+    .totals-table td { padding: 1px 2px; font-size: 8.5px; }
+    .totals-label { width: 72px; white-space: nowrap; }
+    .totals-colon { width: 8px; text-align: center; }
+    .totals-val { text-align: right; white-space: nowrap; }
+    .totals-grand td { border-top: 1px solid #000; padding-top: 2px; font-weight: bold; }
+    .notes-line { margin-top: 5px; font-size: 8px; line-height: 1.3; }
     .text-right { text-align: right; }
     .text-center { text-align: center; }
     .bold { font-weight: bold; }
     .italic { font-style: italic; }
+    .muted { color: #444; }
 </style>
 </head>
 <body>
@@ -59,64 +57,61 @@
         : null;
     $hasLogo = $logoFile && file_exists($logoFile);
     $ppnLabel = 'PPN ' . rtrim(rtrim(number_format((float) ($quotation->ppn_rate ?: $setting->ppn_rate), 2, ',', '.'), '0'), ',') . '%';
+    $totalQty = $quotation->items->sum('quantity');
+    $customerAddressOneLine = $quotation->customer_address ? preg_replace('/\s*\R\s*/', ', ', trim($quotation->customer_address)) : null;
 @endphp
 
 <table>
     <tr>
         @if($hasLogo)
-            <td style="width: 65px; vertical-align: middle;">
-                <img src="{{ $logoFile }}" style="max-height: 48px; max-width: 60px;">
+            <td style="width: 44px; vertical-align: middle;">
+                <img src="{{ $logoFile }}" style="max-height: 32px; max-width: 40px;">
             </td>
         @endif
-        <td>
+        <td style="vertical-align: middle;">
             <div class="kop-title">{{ $setting->company_name }}</div>
-            @if($setting->company_tagline)
-                <div class="kop-sub">{{ $setting->company_tagline }}</div>
-            @endif
             @if($setting->company_address || $setting->company_phone)
-                <div class="kop-contact">{{ $setting->company_address }} @if($setting->company_phone)· Telp: {{ $setting->company_phone }}@endif</div>
+                <div class="kop-contact">
+                    {{ $setting->company_address }}@if($setting->company_phone) · Telp: {{ $setting->company_phone }}@endif
+                </div>
             @endif
         </td>
+        <td style="width: 260px; vertical-align: middle; text-align: right; white-space: nowrap;">
+            <div class="doc-title">Surat Penawaran Harga</div>
+        </td>
     </tr>
 </table>
-<div class="double-line"></div>
-<div class="doc-title">SURAT PENAWARAN HARGA</div>
 
-<table>
-    <tr>
-        <td style="width: 38%; vertical-align: top; padding-right: 16px;">
-            <div class="customer-box">
-                <div style="margin-bottom: 3px;">KEPADA YTH.</div>
-                <div>{{ $quotation->customer_name }}</div>
-                @if($quotation->customer_address)
-                    {!! nl2br(e($quotation->customer_address)) !!}
-                @endif
-            </div>
-        </td>
-        <td style="width: 62%; vertical-align: top;">
-            <table class="meta-table">
-                <tr><td style="width: 135px;">PENAWARAN NO.</td><td style="width: 12px;">:</td><td class="bold">{{ $quotation->number ?? '(DRAFT)' }}</td></tr>
-                <tr><td>TANGGAL</td><td>:</td><td>{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->date) }}</td></tr>
-                @if($quotation->revised_at)
-                    <tr><td>TANGGAL REVISI</td><td>:</td><td>{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->revised_at) }}</td></tr>
-                @endif
-                <tr><td>BERLAKU SAMPAI</td><td>:</td><td>{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->valid_until) }}</td></tr>
-                <tr><td>PERIHAL</td><td>:</td><td>{{ $quotation->subject ?: '-' }}</td></tr>
-                <tr><td>PEMBAYARAN</td><td>:</td><td>{{ $quotation->payment_type === 'credit' ? 'Kredit' : 'Cash' }}</td></tr>
-            </table>
-        </td>
-    </tr>
-</table>
+<div class="header-meta">
+    <table>
+        <tr>
+            <td style="width: 28%;">Penawaran No. : <span class="bold">{{ $quotation->number ?? '(DRAFT)' }}</span></td>
+            <td style="width: 28%;">Tanggal : <span class="bold">{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->date) }}</span></td>
+            <td style="width: 44%;">Pelanggan : <span class="bold">{{ $quotation->customer_name }}</span></td>
+        </tr>
+        <tr>
+            <td>Berlaku : {{ \App\Helpers\FormatHelper::dateIndonesian($quotation->valid_until) }}</td>
+            <td>Pembayaran : <span class="bold">{{ $quotation->payment_type === 'credit' ? 'Kredit' : 'Cash' }}</span></td>
+            <td>@if($customerAddressOneLine)Alamat : {{ $customerAddressOneLine }}@endif</td>
+        </tr>
+        @if($quotation->revised_at || $quotation->subject)
+            <tr>
+                <td colspan="2">@if($quotation->subject)Perihal : {{ $quotation->subject }}@endif</td>
+                <td>@if($quotation->revised_at)TANGGAL REVISI : <span class="bold">{{ \App\Helpers\FormatHelper::dateIndonesian($quotation->revised_at) }}</span>@endif</td>
+            </tr>
+        @endif
+    </table>
+</div>
 
 <table class="items-table">
     <thead>
         <tr>
-            <th class="text-center" style="width: 28px;">No.</th>
-            <th style="width: 105px; text-align: left;">Kode</th>
-            <th style="text-align: left;">Nama Barang</th>
-            <th class="text-center" style="width: 72px;">Jumlah</th>
-            <th class="text-center" style="width: 105px;">H/Satuan</th>
-            <th class="text-center" style="width: 112px;">Sub Total</th>
+            <th class="text-center" style="width: 22px;">No.</th>
+            <th style="width: 82px; text-align: left;">Kode Item</th>
+            <th style="text-align: left;">Nama Item</th>
+            <th class="text-right" style="width: 62px;">Jml Satuan</th>
+            <th class="text-right" style="width: 78px;">Harga</th>
+            <th class="text-right" style="width: 86px;">Total</th>
         </tr>
     </thead>
     <tbody>
@@ -125,55 +120,70 @@
                 <td class="text-center">{{ $idx + 1 }}</td>
                 <td>{{ $item->item_code }}</td>
                 <td>
-                    <div>{{ $item->item_name }}</div>
-                    @if($item->item_alt_code)<div>{{ $item->item_alt_code }}</div>@endif
+                    {{ $item->item_name }}@if(!empty($item->item_alt_code) && $item->item_alt_code !== '-') <span class="muted">({{ $item->item_alt_code }})</span>@endif
                 </td>
                 <td class="text-right">{{ \App\Helpers\FormatHelper::qty($item->quantity) }} {{ $item->unit }}</td>
-                <td><table><tr><td style="padding:0;width:22px;">Rp</td><td style="padding:0;text-align:right;">{{ \App\Helpers\FormatHelper::number($item->unit_price) }}</td></tr></table></td>
-                <td><table><tr><td style="padding:0;width:22px;">Rp</td><td style="padding:0;text-align:right;">{{ \App\Helpers\FormatHelper::number($item->sub_total) }}</td></tr></table></td>
+                <td class="text-right">{{ \App\Helpers\FormatHelper::number($item->unit_price) }}</td>
+                <td class="text-right">{{ \App\Helpers\FormatHelper::number($item->sub_total) }}</td>
             </tr>
         @endforeach
     </tbody>
 </table>
 
-<div class="summary-section">
+<div class="bottom-section">
     <table>
         <tr>
-            <td class="terbilang-box">
-                <div class="italic" style="margin-bottom: 4px;">Terbilang :</div>
-                <div class="italic bold" style="padding-left: 14px;">{{ \App\Helpers\Terbilang::convert((int) $quotation->total) }}</div>
+            <td style="width: 34%; padding-right: 10px;">
+                <div>Hormat Kami,</div>
+                <div class="sign-space"></div>
+                <div>( {{ $quotation->signer_name ?: ($setting->signer_name ?: '................') }} )</div>
             </td>
-            <td class="totals-box">
-                <table class="totals-inner">
-                    <tr><td class="totals-label">Sub Total</td><td class="totals-rp bold">Rp</td><td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($quotation->sub_total) }}</td></tr>
-                    <tr><td class="totals-label">{{ $quotation->discount_amount > 0 ? 'Diskon' : '' }}&nbsp;</td><td class="totals-rp">{{ $quotation->discount_amount > 0 ? 'Rp' : '' }}&nbsp;</td><td class="totals-val">{{ $quotation->discount_amount > 0 ? \App\Helpers\FormatHelper::number($quotation->discount_amount) : '' }}&nbsp;</td></tr>
-                    @if($quotation->ppn_active)
-                        <tr><td class="totals-label">{{ $ppnLabel }}</td><td class="totals-rp bold">Rp</td><td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($quotation->ppn_amount) }}</td></tr>
+            <td style="width: 33%; padding-right: 10px;">
+                <table class="kv-table">
+                    <tr>
+                        <td class="kv-label">Jml Item</td>
+                        <td class="kv-colon">:</td>
+                        <td>{{ \App\Helpers\FormatHelper::qty($totalQty) }}</td>
+                    </tr>
+                </table>
+            </td>
+            <td style="width: 33%;">
+                <table class="totals-table">
+                    <tr>
+                        <td class="totals-label">Sub Total</td>
+                        <td class="totals-colon">:</td>
+                        <td class="totals-val">{{ \App\Helpers\FormatHelper::number($quotation->sub_total) }}</td>
+                    </tr>
+                    @if($quotation->discount_amount > 0)
+                        <tr>
+                            <td class="totals-label">Diskon</td>
+                            <td class="totals-colon">:</td>
+                            <td class="totals-val">{{ \App\Helpers\FormatHelper::number($quotation->discount_amount) }}</td>
+                        </tr>
                     @endif
-                    <tr><td class="totals-label bold">Total</td><td class="totals-rp bold">Rp</td><td class="totals-val bold">{{ \App\Helpers\FormatHelper::number($quotation->total) }}</td></tr>
+                    @if($quotation->ppn_active)
+                        <tr>
+                            <td class="totals-label">{{ $ppnLabel }}</td>
+                            <td class="totals-colon">:</td>
+                            <td class="totals-val">{{ \App\Helpers\FormatHelper::number($quotation->ppn_amount) }}</td>
+                        </tr>
+                    @endif
+                    <tr class="totals-grand">
+                        <td class="totals-label">Total Akhir</td>
+                        <td class="totals-colon">:</td>
+                        <td class="totals-val">Rp {{ \App\Helpers\FormatHelper::number($quotation->total) }}</td>
+                    </tr>
                 </table>
             </td>
         </tr>
     </table>
-</div>
 
-@if($quotation->terms)
-    <div class="terms-box">
-        <div class="bold">Syarat &amp; Ketentuan:</div>
-        <div>{!! nl2br(e($quotation->terms)) !!}</div>
+    <div class="notes-line">
+        <div>Terbilang : <span class="italic bold">{{ \App\Helpers\Terbilang::convert((int) $quotation->total) }}</span></div>
+        @if($quotation->terms)
+            <div style="margin-top: 2px;"><span class="bold">Syarat &amp; Ketentuan :</span> {!! nl2br(e($quotation->terms)) !!}</div>
+        @endif
     </div>
-@endif
-
-<table class="footer-table">
-    <tr>
-        <td style="width: 65%;"></td>
-        <td style="width: 35%;">
-            <div>Hormat kami,</div>
-            <div class="sign-space"></div>
-            <div>( {{ $quotation->signer_name ?: ($setting->signer_name ?: '...........................') }} )</div>
-        </td>
-    </tr>
-</table>
+</div>
 </body>
 </html>
-

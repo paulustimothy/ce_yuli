@@ -145,6 +145,7 @@ class PdfPrintController extends Controller
         [$size, $orientation] = match ($paperSize) {
             'Letter' => ['letter', 'portrait'],
             'A5' => ['a5', 'landscape'],
+            'HalfLetter' => [[0, 0, 612, 396], 'portrait'],
             default => ['a4', 'portrait'],
         };
 
