@@ -33,36 +33,41 @@ class PdfPrintController extends Controller
     {
         Gate::authorize('viewAny', Setting::class);
         $setting = Setting::current();
+        $items = collect([
+            new InvoiceItem(['item_code' => '17201-EW042', 'item_name' => 'TURBOCHARGER ASSY 500 NEW', 'unit' => 'PCS', 'quantity' => 1, 'unit_price' => 12000000, 'sub_total' => 12000000]),
+            new InvoiceItem(['item_code' => '17201-JAA21', 'item_name' => 'TURBOCHARGER ASSY', 'unit' => 'PCS', 'quantity' => 1, 'unit_price' => 15000000, 'sub_total' => 15000000]),
+            new InvoiceItem(['item_code' => '24301C', 'item_name' => 'RING TEMBAGA COMPRESSOR', 'unit' => 'PCS', 'quantity' => 6, 'unit_price' => 35000, 'sub_total' => 210000]),
+            new InvoiceItem(['item_code' => 'SZ365-JFA17', 'item_name' => 'BEARING UJUNG PINION (07NU1026-GVH)', 'unit' => 'PCS', 'quantity' => 1, 'unit_price' => 900000, 'sub_total' => 900000]),
+            new InvoiceItem(['item_code' => '41201-B0671', 'item_name' => 'CROWHEEL PINION 7x45 #37T', 'unit' => 'PCS', 'quantity' => 1, 'unit_price' => 6700000, 'sub_total' => 6700000]),
+            new InvoiceItem(['item_code' => '15607-2190', 'item_name' => 'FILTER OLI MESIN HINO 500', 'unit' => 'PCS', 'quantity' => 2, 'unit_price' => 185000, 'sub_total' => 370000]),
+            new InvoiceItem(['item_code' => '23304-JAA50', 'item_name' => 'FILTER SOLAR ATAS', 'unit' => 'PCS', 'quantity' => 2, 'unit_price' => 125000, 'sub_total' => 250000]),
+            new InvoiceItem(['item_code' => '90311-62001', 'item_name' => 'OIL SEAL RODA BELAKANG DALAM', 'unit' => 'PCS', 'quantity' => 4, 'unit_price' => 95000, 'sub_total' => 380000]),
+            new InvoiceItem(['item_code' => '48815-EW010', 'item_name' => 'BUSHING STABILIZER DEPAN', 'unit' => 'SET', 'quantity' => 1, 'unit_price' => 240000, 'sub_total' => 240000]),
+            new InvoiceItem(['item_code' => '16400-JAA11', 'item_name' => 'RADIATOR ASSY ALUMINIUM', 'unit' => 'PCS', 'quantity' => 1, 'unit_price' => 3450000, 'sub_total' => 3450000]),
+        ]);
+        $subTotal = (int) $items->sum('sub_total');
+        $ppnRate = $setting->ppn_rate ?: 11;
+        $ppnAmount = (int) round($subTotal * ($ppnRate / 100), 0, PHP_ROUND_HALF_UP);
         $invoice = new Invoice([
             'number' => '00914',
             'date' => '2026-12-14',
             'customer_name' => 'PT. KARYA TEHNIK LESTARI',
             'customer_address' => "DUSUN 3 RT.001/RW.001\nMALEO POPAYATO TIMUR\nKAB. POHUWATO GORONTALO",
             'payment_type' => 'cash',
-            'sub_total' => 6700000,
+            'sub_total' => $subTotal,
             'discount_type' => 'nominal',
             'discount_value' => 0,
             'discount_amount' => 0,
-            'dpp' => 6700000,
+            'dpp' => $subTotal,
             'ppn_active' => true,
-            'ppn_rate' => $setting->ppn_rate ?: 11,
-            'ppn_amount' => (int) round(6700000 * (($setting->ppn_rate ?: 11) / 100), 0, PHP_ROUND_HALF_UP),
-            'total' => 6700000 + (int) round(6700000 * (($setting->ppn_rate ?: 11) / 100), 0, PHP_ROUND_HALF_UP),
+            'ppn_rate' => $ppnRate,
+            'ppn_amount' => $ppnAmount,
+            'total' => $subTotal + $ppnAmount,
             'show_stamp_duty' => true,
             'signer_name' => $setting->signer_name ?: 'Nama Penandatangan',
             'status' => 'terbit',
         ]);
-        $invoice->setRelation('items', collect([
-            new InvoiceItem([
-                'item_code' => '41201-4110',
-                'item_name' => 'GEAR SET DPN 7X41 SAMGONG',
-                'item_alt_code' => '41201-JAH01',
-                'unit' => 'PCS',
-                'quantity' => 1,
-                'unit_price' => 6700000,
-                'sub_total' => 6700000,
-            ]),
-        ]));
+        $invoice->setRelation('items', $items);
 
         return $this->renderPdf('pdf.invoice', [
             'invoice' => $invoice,
