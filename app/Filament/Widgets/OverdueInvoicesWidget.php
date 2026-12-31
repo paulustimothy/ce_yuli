@@ -23,6 +23,8 @@ class OverdueInvoicesWidget extends BaseWidget
 
     protected int|string|array $columnSpan = 'full';
 
+    protected ?string $placeholderHeight = '16rem';
+
     public function table(Table $table): Table
     {
         return $table

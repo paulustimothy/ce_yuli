@@ -23,6 +23,8 @@ class RecentInvoicesWidget extends BaseWidget
 
     protected int|string|array $columnSpan = 'full';
 
+    protected ?string $placeholderHeight = '24rem';
+
     public function table(Table $table): Table
     {
         return $table

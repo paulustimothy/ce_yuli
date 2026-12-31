@@ -641,39 +641,33 @@ class BackupService
         $isStaleRunning = false;
         $lastSuccessAt = $status === 'success' ? $at : null;
         $downloadOverdue = false;
-        $sizePrunedAt = Schema::hasColumn('settings', 'backup_last_size_pruned_at')
-            ? $setting->backup_last_size_pruned_at
-            : null;
+        $sizePrunedAt = $setting->backup_last_size_pruned_at;
 
-        if (Schema::hasTable('backup_logs')) {
-            $latestLog = BackupLog::latest('id')->first();
-            if ($latestLog !== null) {
-                $isStaleRunning = $latestLog->isStaleRunning();
-                $status = $latestLog->effectiveStatus();
-                $at = $latestLog->finished_at ?? $latestLog->started_at;
-                $message = $isStaleRunning
-                    ? 'Proses backup berjalan lebih dari 30 menit dan dianggap gagal.'
-                    : $latestLog->message;
-            }
+        $latestLog = BackupLog::latest('id')->first();
+        if ($latestLog !== null) {
+            $isStaleRunning = $latestLog->isStaleRunning();
+            $status = $latestLog->effectiveStatus();
+            $at = $latestLog->finished_at ?? $latestLog->started_at;
+            $message = $isStaleRunning
+                ? 'Proses backup berjalan lebih dari 30 menit dan dianggap gagal.'
+                : $latestLog->message;
+        }
 
-            $latestSqlSuccess = BackupLog::query()
+        $latestSqlSuccess = BackupLog::query()
+            ->where('status', 'success')
+            ->where('formats', 'like', '%sql%')
+            ->latest('id')
+            ->first();
+
+        if ($latestSqlSuccess !== null) {
+            $lastSuccessAt = $latestSqlSuccess->finished_at ?? $latestSqlSuccess->started_at;
+
+            $hasRecentDownload = BackupLog::query()
                 ->where('status', 'success')
                 ->where('formats', 'like', '%sql%')
-                ->latest('id')
-                ->first();
-
-            if ($latestSqlSuccess !== null) {
-                $lastSuccessAt = $latestSqlSuccess->finished_at ?? $latestSqlSuccess->started_at;
-
-                if (Schema::hasColumn('backup_logs', 'last_downloaded_at')) {
-                    $hasRecentDownload = BackupLog::query()
-                        ->where('status', 'success')
-                        ->where('formats', 'like', '%sql%')
-                        ->where('last_downloaded_at', '>=', now()->subDays(7))
-                        ->exists();
-                    $downloadOverdue = ! $hasRecentDownload;
-                }
-            }
+                ->where('last_downloaded_at', '>=', now()->subDays(7))
+                ->exists();
+            $downloadOverdue = ! $hasRecentDownload;
         }
 
         if ($status === 'running' && ! $isStaleRunning && $at !== null && $at->lt(now()->subMinutes(BackupLog::STALE_MINUTES))) {

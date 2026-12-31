@@ -13,6 +13,8 @@ class SalesAndPaymentsChartWidget extends ChartWidget
 {
     protected static ?int $sort = 2;
 
+    protected static ?bool $isLazyLoaded = false;
+
     protected ?string $heading = 'Tren Penjualan & Pembayaran';
 
     protected ?string $maxHeight = '280px';

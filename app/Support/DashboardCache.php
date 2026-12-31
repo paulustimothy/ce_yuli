@@ -17,6 +17,8 @@ class DashboardCache
         'dashboard.sales_chart.7_days',
         'dashboard.sales_chart.30_days',
         'dashboard.sales_chart.6_months',
+        'dashboard.invoice_payment_chart.month',
+        'dashboard.invoice_payment_chart.all',
     ];
 
     /**

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Filament\Pages\BackupPage;
 use App\Filament\Pages\ImportInitialStockPage;
 use App\Filament\Pages\ReportsPage;
+use App\Filament\Widgets\BackupAlertWidget;
 use App\Filament\Widgets\InvoicePaymentBreakdownChartWidget;
 use App\Filament\Widgets\OverdueInvoicesWidget;
 use App\Filament\Widgets\OwnerStatsWidget;
@@ -16,6 +17,7 @@ use App\Models\Payment;
 use App\Models\Setting;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -140,5 +142,68 @@ class DashboardWidgetsTest extends TestCase
 
         Livewire::test(OverdueInvoicesWidget::class)
             ->assertSee('INV-2026-0001');
+    }
+
+    public function test_dashboard_performance_settings_and_chart_cache(): void
+    {
+        $this->assertFalse(BackupAlertWidget::isLazyLoaded());
+        $this->assertFalse(OwnerStatsWidget::isLazyLoaded());
+        $this->assertFalse(SalesAndPaymentsChartWidget::isLazyLoaded());
+        $this->assertFalse(InvoicePaymentBreakdownChartWidget::isLazyLoaded());
+        $this->assertTrue(RecentInvoicesWidget::isLazyLoaded());
+        $this->assertTrue(OverdueInvoicesWidget::isLazyLoaded());
+        $this->assertSame('24rem', (new RecentInvoicesWidget)->getPlaceholderHeight());
+        $this->assertSame('16rem', (new OverdueInvoicesWidget)->getPlaceholderHeight());
+
+        $this->get('/admin')
+            ->assertStatus(200)
+            ->assertDontSee('fonts.bunny.net')
+            ->assertSeeHtml('.dark .fi-ta-cell .fi-ta-placeholder{color:var(--gray-400)}');
+
+        Invoice::create([
+            'number' => 'INV-2026-CACHE',
+            'date' => today(),
+            'customer_id' => $this->customer->id,
+            'customer_name' => $this->customer->name,
+            'payment_type' => 'cash',
+            'total' => 250000,
+            'paid_amount' => 250000,
+            'payment_status' => 'lunas',
+            'status' => 'terbit',
+        ]);
+
+        // First render warms cache
+        Livewire::test(InvoicePaymentBreakdownChartWidget::class)->assertStatus(200);
+
+        // Second render hits cache without querying invoices
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        Livewire::test(InvoicePaymentBreakdownChartWidget::class)->assertStatus(200);
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $invoiceQueries = array_filter(
+            $queries,
+            fn (array $q): bool => str_contains($q['query'], '"invoices"') || str_contains($q['query'], '`invoices`'),
+        );
+        $this->assertSame([], array_values($invoiceQueries));
+
+        // Mutating an invoice invalidates the cached chart dataset
+        Invoice::create([
+            'number' => 'INV-2026-CACHE-2',
+            'date' => today(),
+            'customer_id' => $this->customer->id,
+            'customer_name' => $this->customer->name,
+            'payment_type' => 'credit',
+            'due_date' => today()->addDays(7),
+            'total' => 100000,
+            'paid_amount' => 0,
+            'payment_status' => 'belum_lunas',
+            'status' => 'terbit',
+        ]);
+
+        Livewire::test(InvoicePaymentBreakdownChartWidget::class)
+            ->assertSee('Lunas (1)')
+            ->assertSee('Belum Lunas (1)');
     }
 }

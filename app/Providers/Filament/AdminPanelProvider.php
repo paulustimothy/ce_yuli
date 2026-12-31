@@ -14,12 +14,13 @@ use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
 use Filament\Support\Enums\Width;
+use Filament\View\PanelsRenderHook;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\StartSession;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\HtmlString;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 
 class AdminPanelProvider extends PanelProvider
@@ -38,9 +39,7 @@ class AdminPanelProvider extends PanelProvider
             ->strictAuthorization()
             ->brandName(function (): string {
                 try {
-                    if (Schema::hasTable('settings')) {
-                        return Setting::current()->company_name ?: 'Sistem Stok & Faktur';
-                    }
+                    return Setting::current()->company_name ?: 'Sistem Stok & Faktur';
                 } catch (\Throwable) {
                 }
 
@@ -50,7 +49,10 @@ class AdminPanelProvider extends PanelProvider
                 'primary' => Color::Blue,
                 'gray' => Color::Slate,
             ])
-            ->font('Plus Jakarta Sans')
+            ->renderHook(
+                PanelsRenderHook::HEAD_END,
+                fn (): HtmlString => new HtmlString('<style>.dark .fi-ta-cell .fi-ta-placeholder{color:var(--gray-400)}</style>'),
+            )
             ->sidebarCollapsibleOnDesktop()
             ->maxContentWidth(Width::ScreenTwoExtraLarge)
             ->resourceCreatePageRedirect('index')

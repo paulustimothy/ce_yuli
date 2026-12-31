@@ -25,6 +25,7 @@ use Filament\Forms\Components\Toggle;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Group;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
@@ -54,29 +55,88 @@ class QuotationResource extends Resource
         $setting = Setting::current();
 
         return $form->schema([
-            Section::make('Informasi Penawaran')
-                ->columns(2)
-                ->schema([
-                    TextInput::make('number')->label('No. Penawaran')->disabled()->placeholder('Otomatis saat disimpan'),
-                    DatePicker::make('date')->label('Tanggal')->default(today())->required(),
-                    DatePicker::make('valid_until')
-                        ->label('Berlaku Sampai')
-                        ->afterOrEqual('date')
-                        ->validationMessages([
-                            'after_or_equal' => 'Tanggal berlaku sampai tidak boleh lebih awal dari tanggal penawaran.',
-                        ])
-                        ->default(today()->addDays(14))
-                        ->required(),
-                    Select::make('payment_type')
-                        ->label('Syarat Pembayaran')
-                        ->options(['cash' => 'Cash', 'credit' => 'Kredit'])
-                        ->default('cash')
-                        ->required(),
-                    CustomerResource::selectField('customer_address'),
-                    TextInput::make('subject')->label('Perihal (Opsional)')->maxLength(255),
-                    TextInput::make('customer_name')->label('Nama Pelanggan (Cetakan)')->required()->maxLength(255),
-                    Textarea::make('customer_address')->label('Alamat Pelanggan (Cetakan)')->rows(2),
-                ]),
+            Group::make([
+                Section::make('Informasi Penawaran')
+                    ->columns(2)
+                    ->schema([
+                        TextInput::make('number')->label('No. Penawaran')->disabled()->placeholder('Otomatis saat disimpan'),
+                        DatePicker::make('date')->label('Tanggal')->default(today())->required(),
+                        DatePicker::make('valid_until')
+                            ->label('Berlaku Sampai')
+                            ->afterOrEqual('date')
+                            ->validationMessages([
+                                'after_or_equal' => 'Tanggal berlaku sampai tidak boleh lebih awal dari tanggal penawaran.',
+                            ])
+                            ->default(today()->addDays(14))
+                            ->required(),
+                        Select::make('payment_type')
+                            ->label('Syarat Pembayaran')
+                            ->options(['cash' => 'Cash', 'credit' => 'Kredit'])
+                            ->default('cash')
+                            ->required(),
+                        CustomerResource::selectField('customer_address'),
+                        TextInput::make('subject')->label('Perihal (Opsional)')->maxLength(255),
+                        TextInput::make('customer_name')->label('Nama Pelanggan (Cetakan)')->required()->maxLength(255),
+                        Textarea::make('customer_address')->label('Alamat Pelanggan (Cetakan)')->rows(2),
+                    ]),
+                Section::make('Diskon, PPN & Syarat')
+                    ->columns(3)
+                    ->schema([
+                        Select::make('discount_type')
+                            ->label('Jenis Diskon')
+                            ->options(['nominal' => 'Nominal (Rp)', 'percent' => 'Persen (%)'])
+                            ->default('nominal')
+                            ->live(),
+                        TextInput::make('discount_value')
+                            ->label('Nilai Diskon')
+                            ->integer()
+                            ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                            ->stripCharacters('.')
+                            ->default(0)
+                            ->minValue(0)
+                            ->rules([
+                                fn (Get $get): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get): void {
+                                    if (($get('discount_type') ?? 'nominal') === 'percent' && (float) $value > 100) {
+                                        $fail('Diskon persen tidak boleh lebih dari 100%.');
+                                    }
+                                },
+                            ])
+                            ->dehydrateStateUsing(fn ($state): int => (int) ($state ?? 0))
+                            ->live(onBlur: true),
+                        Toggle::make('ppn_active')->label('PPN Aktif')->default($setting->default_ppn_active)->live(),
+                        TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->default($setting->ppn_rate)->required()->live(onBlur: true),
+                        TextInput::make('signer_name')->label('Penandatangan')->default($setting->signer_name),
+                        TextEntry::make('summary_preview')
+                            ->label('Ringkasan Total')
+                            ->state(function (Get $get): string {
+                                // `$get('items')` bypasses child `stripCharacters('.')` casts inside a Repeater.
+                                $items = array_map(fn (array $row): array => [
+                                    ...$row,
+                                    'unit_price' => is_string($row['unit_price'] ?? null)
+                                        ? (int) str_replace('.', '', $row['unit_price'])
+                                        : (int) ($row['unit_price'] ?? 0),
+                                ], $get('items') ?? []);
+
+                                $totals = app(InvoiceCalculatorService::class)->calculateTotals(
+                                    $items,
+                                    $get('discount_type') ?? 'nominal',
+                                    (int) ($get('discount_value') ?? 0),
+                                    (bool) ($get('ppn_active') ?? $setting->default_ppn_active),
+                                    (float) ($get('ppn_rate') ?? 11),
+                                );
+
+                                return 'Sub Total: '.FormatHelper::rupiah($totals['sub_total'])
+                                    .' | Diskon: '.FormatHelper::rupiah($totals['discount_amount'])
+                                    .' | PPN: '.FormatHelper::rupiah($totals['ppn_amount'])
+                                    .' | Total: '.FormatHelper::rupiah($totals['total']);
+                            }),
+                        Textarea::make('terms')
+                            ->label('Syarat & Ketentuan')
+                            ->default($setting->default_quotation_terms)
+                            ->rows(3)
+                            ->columnSpanFull(),
+                    ]),
+            ]),
             Section::make('Daftar Barang')
                 ->schema([
                     Repeater::make('items')
@@ -131,63 +191,6 @@ class QuotationResource extends Resource
                             Hidden::make('unit'),
                             Hidden::make('sub_total'),
                         ]),
-                ]),
-            Section::make('Diskon, PPN & Syarat')
-                ->columns(3)
-                ->schema([
-                    Select::make('discount_type')
-                        ->label('Jenis Diskon')
-                        ->options(['nominal' => 'Nominal (Rp)', 'percent' => 'Persen (%)'])
-                        ->default('nominal')
-                        ->live(),
-                    TextInput::make('discount_value')
-                        ->label('Nilai Diskon')
-                        ->integer()
-                        ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
-                        ->stripCharacters('.')
-                        ->default(0)
-                        ->minValue(0)
-                        ->rules([
-                            fn (Get $get): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get): void {
-                                if (($get('discount_type') ?? 'nominal') === 'percent' && (float) $value > 100) {
-                                    $fail('Diskon persen tidak boleh lebih dari 100%.');
-                                }
-                            },
-                        ])
-                        ->dehydrateStateUsing(fn ($state): int => (int) ($state ?? 0))
-                        ->live(onBlur: true),
-                    Toggle::make('ppn_active')->label('PPN Aktif')->default($setting->default_ppn_active)->live(),
-                    TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->default($setting->ppn_rate)->required()->live(onBlur: true),
-                    TextInput::make('signer_name')->label('Penandatangan')->default($setting->signer_name),
-                    TextEntry::make('summary_preview')
-                        ->label('Ringkasan Total')
-                        ->state(function (Get $get): string {
-                            // `$get('items')` bypasses child `stripCharacters('.')` casts inside a Repeater.
-                            $items = array_map(fn (array $row): array => [
-                                ...$row,
-                                'unit_price' => is_string($row['unit_price'] ?? null)
-                                    ? (int) str_replace('.', '', $row['unit_price'])
-                                    : (int) ($row['unit_price'] ?? 0),
-                            ], $get('items') ?? []);
-
-                            $totals = app(InvoiceCalculatorService::class)->calculateTotals(
-                                $items,
-                                $get('discount_type') ?? 'nominal',
-                                (int) ($get('discount_value') ?? 0),
-                                (bool) ($get('ppn_active') ?? $setting->default_ppn_active),
-                                (float) ($get('ppn_rate') ?? 11),
-                            );
-
-                            return 'Sub Total: '.FormatHelper::rupiah($totals['sub_total'])
-                                .' | Diskon: '.FormatHelper::rupiah($totals['discount_amount'])
-                                .' | PPN: '.FormatHelper::rupiah($totals['ppn_amount'])
-                                .' | Total: '.FormatHelper::rupiah($totals['total']);
-                        }),
-                    Textarea::make('terms')
-                        ->label('Syarat & Ketentuan')
-                        ->default($setting->default_quotation_terms)
-                        ->rows(3)
-                        ->columnSpanFull(),
                 ]),
         ]);
     }

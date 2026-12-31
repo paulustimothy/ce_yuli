@@ -16,6 +16,8 @@ class OwnerStatsWidget extends BaseWidget
 {
     protected static ?int $sort = 1;
 
+    protected static ?bool $isLazyLoaded = false;
+
     public static function canView(): bool
     {
         return auth()->user()?->isOwner() ?? false;

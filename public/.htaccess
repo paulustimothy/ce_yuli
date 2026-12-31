@@ -23,3 +23,10 @@
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^ index.php [L]
 </IfModule>
+
+<IfModule mod_setenvif.c>
+    <IfModule mod_headers.c>
+        SetEnvIf Request_URI "^/(js/filament|css/filament|build/assets)/" LONG_CACHE_ASSET=1
+        Header set Cache-Control "public, max-age=31536000, immutable" env=LONG_CACHE_ASSET
+    </IfModule>
+</IfModule>

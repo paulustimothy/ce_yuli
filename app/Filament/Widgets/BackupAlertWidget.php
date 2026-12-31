@@ -11,6 +11,8 @@ class BackupAlertWidget extends Widget
 {
     protected static ?int $sort = 0;
 
+    protected static ?bool $isLazyLoaded = false;
+
     protected int|string|array $columnSpan = 'full';
 
     protected string $view = 'filament.widgets.backup-alert-widget';
