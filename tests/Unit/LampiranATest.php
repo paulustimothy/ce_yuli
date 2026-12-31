@@ -63,10 +63,10 @@ class LampiranATest extends TestCase
         $this->assertSame('Satu juta seratus ribu rupiah', Terbilang::convert(1100000));
     }
 
-    public function test_fractional_quantity_formatting(): void
+    public function test_quantity_formatting_rounds_to_integer(): void
     {
-        $this->assertSame('2,5', FormatHelper::qty(2.500));
+        $this->assertSame('3', FormatHelper::qty(2.500));
         $this->assertSame('1', FormatHelper::qty(1.000));
-        $this->assertSame('2,125', FormatHelper::qty(2.125));
+        $this->assertSame('2', FormatHelper::qty(2.125));
     }
 }

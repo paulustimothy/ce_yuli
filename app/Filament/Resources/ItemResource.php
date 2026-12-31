@@ -95,17 +95,33 @@ class ItemResource extends Resource
                         ->required()
                         ->default(0)
                         ->minValue(0),
-                    TextInput::make('min_stock')->label('Stok Minimum')->numeric()->default(0)->minValue(0)->step('0.001'),
+                    TextInput::make('min_stock')
+                        ->label('Stok Minimum')
+                        ->numeric()
+                        ->step(1)
+                        ->inputMode('numeric')
+                        ->rule('integer')
+                        ->default(0)
+                        ->minValue(0)
+                        ->validationMessages([
+                            'integer' => 'Stok minimum harus berupa bilangan bulat.',
+                        ]),
                     TextInput::make('initial_stock')
                         ->label('Stok Awal')
                         ->helperText('Opsional. Hanya diisi saat tambah item pertama kali.')
                         ->numeric()
+                        ->step(1)
+                        ->inputMode('numeric')
+                        ->rule('integer')
                         ->default(0)
                         ->minValue(0)
-                        ->step('0.001')
+                        ->validationMessages([
+                            'integer' => 'Stok awal harus berupa bilangan bulat.',
+                        ])
                         ->visibleOn('create'),
                     TextInput::make('current_stock')
                         ->label('Stok Saat Ini (Read-Only)')
+                        ->formatStateUsing(fn ($state) => FormatHelper::qty($state ?? 0))
                         ->disabled()
                         ->dehydrated(false)
                         ->visibleOn('edit'),

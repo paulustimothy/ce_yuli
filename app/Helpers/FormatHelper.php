@@ -25,11 +25,7 @@ class FormatHelper
 
     public static function qty(float|int|string $qty): string
     {
-        $formatted = number_format((float) $qty, 3, ',', '.');
-
-        return str_contains($formatted, ',')
-            ? rtrim(rtrim($formatted, '0'), ',')
-            : $formatted;
+        return self::number((float) $qty);
     }
 
     public static function dateIndonesian(CarbonInterface|string|null $date): string

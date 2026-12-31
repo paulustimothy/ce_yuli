@@ -40,14 +40,12 @@ class StockAdjustmentResource extends Resource
                 ->label('Selisih Jumlah (+ / -)')
                 ->helperText('Masukkan angka positif untuk menambah, atau negatif (misal -2) untuk mengurangi.')
                 ->numeric()
-                ->step('0.001')
+                ->step(1)
+                ->inputMode('numeric')
+                ->rule('integer')
                 ->notIn([0])
-                ->rules([
-                    fn (): \Closure => function (string $attribute, mixed $value, \Closure $fail): void {
-                        if (abs(round((float) $value, 3)) < 0.001) {
-                            $fail('Selisih jumlah tidak boleh 0 setelah pembulatan 3 desimal.');
-                        }
-                    },
+                ->validationMessages([
+                    'integer' => 'Selisih jumlah harus berupa bilangan bulat.',
                 ])
                 ->required(),
             Select::make('reason')

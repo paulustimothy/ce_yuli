@@ -156,18 +156,23 @@ class QuotationResource extends Resource
                                         $set('item_alt_code', $item->alt_code);
                                         $set('unit', $item->unit);
                                         $set('unit_price', $item->sell_price);
-                                        $qty = (float) ($get('quantity') ?: 1);
+                                        $qty = $get('quantity') ?: 1;
                                         $set('quantity', $qty);
-                                        $set('sub_total', app(InvoiceCalculatorService::class)->calculateLine($qty, $item->sell_price));
+                                        $set('sub_total', app(InvoiceCalculatorService::class)->calculateLine((float) $qty, $item->sell_price));
                                     }
                                 }),
                             TextInput::make('quantity')
                                 ->label('Jumlah')
                                 ->numeric()
-                                ->step('0.001')
-                                ->minValue(0.001)
+                                ->step(1)
+                                ->inputMode('numeric')
+                                ->rule('integer')
+                                ->minValue(1)
                                 ->default(1)
                                 ->required()
+                                ->validationMessages([
+                                    'integer' => 'Jumlah harus berupa bilangan bulat.',
+                                ])
                                 ->live(onBlur: true)
                                 ->afterStateUpdated(fn ($state, Set $set, Get $get) => $set(
                                     'sub_total',
@@ -272,6 +277,21 @@ class QuotationResource extends Resource
                             try {
                                 app(DocumentTransitionService::class)->voidQuotation($record, $data['reason']);
                                 Notification::make()->title('Penawaran dibatalkan')->success()->send();
+                            } catch (\Throwable $e) {
+                                Notification::make()->title($e->getMessage())->danger()->send();
+                            }
+                        }),
+                    Action::make('copy_draft')
+                        ->label('Salin sebagai Draft')
+                        ->icon('heroicon-o-document-duplicate')
+                        ->color('gray')
+                        ->visible(fn (Quotation $record): bool => $record->status === 'void')
+                        ->action(function (Quotation $record) {
+                            try {
+                                $draft = app(DocumentTransitionService::class)->copyQuotationAsDraft($record);
+                                Notification::make()->title('Draft Penawaran disalin (klik Simpan untuk menerbitkan)')->success()->send();
+
+                                return redirect(static::getUrl('edit', ['record' => $draft]));
                             } catch (\Throwable $e) {
                                 Notification::make()->title($e->getMessage())->danger()->send();
                             }

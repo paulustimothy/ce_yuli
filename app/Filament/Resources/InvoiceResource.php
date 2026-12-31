@@ -209,18 +209,23 @@ class InvoiceResource extends Resource
                                         $set('item_alt_code', $item->alt_code);
                                         $set('unit', $item->unit);
                                         $set('unit_price', $item->sell_price);
-                                        $qty = (float) ($get('quantity') ?: 1);
+                                        $qty = $get('quantity') ?: 1;
                                         $set('quantity', $qty);
-                                        $set('sub_total', app(InvoiceCalculatorService::class)->calculateLine($qty, $item->sell_price));
+                                        $set('sub_total', app(InvoiceCalculatorService::class)->calculateLine((float) $qty, $item->sell_price));
                                     }
                                 }),
                             TextInput::make('quantity')
                                 ->label('Jumlah')
                                 ->numeric()
-                                ->step('0.001')
-                                ->minValue(0.001)
+                                ->step(1)
+                                ->inputMode('numeric')
+                                ->rule('integer')
+                                ->minValue(1)
                                 ->default(1)
                                 ->required()
+                                ->validationMessages([
+                                    'integer' => 'Jumlah harus berupa bilangan bulat.',
+                                ])
                                 ->disabled(fn (Get $get): bool => (bool) $get('../../delivery_note_id'))
                                 ->dehydrated()
                                 ->live(onBlur: true)
@@ -376,6 +381,27 @@ class InvoiceResource extends Resource
                             try {
                                 app(DocumentTransitionService::class)->voidInvoice($record, $data['reason']);
                                 Notification::make()->title('Faktur dibatalkan')->success()->send();
+                            } catch (\Throwable $e) {
+                                Notification::make()->title($e->getMessage())->danger()->send();
+                            }
+                        }),
+                    Action::make('copy_draft')
+                        ->label('Salin sebagai Draft')
+                        ->icon('heroicon-o-document-duplicate')
+                        ->color('gray')
+                        ->visible(fn (Invoice $record): bool => $record->status === 'void')
+                        ->action(function (Invoice $record) {
+                            try {
+                                $draft = app(DocumentTransitionService::class)->copyInvoiceAsDraft($record);
+                                $notification = Notification::make()->title('Draft Faktur disalin')->success();
+                                if ($draft->delivery_note_id) {
+                                    $notification->body("Terhubung ke Surat Jalan {$draft->delivery_note_no} (item/qty terkunci, stok tidak dipotong ulang).");
+                                } elseif ($record->delivery_note_id) {
+                                    $notification->body('Relasi Surat Jalan lama dilepas karena sudah tidak aktif/terpakai — faktur ini berdiri sendiri.');
+                                }
+                                $notification->send();
+
+                                return redirect(static::getUrl('edit', ['record' => $draft]));
                             } catch (\Throwable $e) {
                                 Notification::make()->title($e->getMessage())->danger()->send();
                             }

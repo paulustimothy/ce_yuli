@@ -73,6 +73,21 @@ class ViewDeliveryNote extends ViewRecord
                         Notification::make()->title($e->getMessage())->danger()->send();
                     }
                 }),
+            Actions\Action::make('copy_draft')
+                ->label('Salin sebagai Draft')
+                ->icon('heroicon-o-document-duplicate')
+                ->color('gray')
+                ->visible(fn (): bool => $this->record->status === 'void')
+                ->action(function () {
+                    try {
+                        $draft = app(DocumentTransitionService::class)->copyDeliveryNoteAsDraft($this->record);
+                        Notification::make()->title('Draft Surat Jalan disalin')->success()->send();
+
+                        return redirect(DeliveryNoteResource::getUrl('edit', ['record' => $draft]));
+                    } catch (\Throwable $e) {
+                        Notification::make()->title($e->getMessage())->danger()->send();
+                    }
+                }),
             Actions\DeleteAction::make(),
         ];
     }

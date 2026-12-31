@@ -126,18 +126,18 @@ class DraftDeleteAndItemInitialStockTest extends TestCase
                 'cost_price' => '1.500.000',
                 'sell_price' => '2.000.000',
                 'min_stock' => 2,
-                'initial_stock' => 12.5,
+                'initial_stock' => 12,
                 'is_active' => true,
             ])
             ->call('create')
             ->assertHasNoFormErrors();
 
         $created = Item::where('code', 'AWL-001')->firstOrFail();
-        $this->assertSame(12.5, $created->current_stock);
+        $this->assertSame(12.0, $created->current_stock);
 
         $movement = StockMovement::where('item_id', $created->id)->firstOrFail();
         $this->assertSame('saldo_awal', $movement->type);
-        $this->assertSame(12.5, $movement->quantity);
+        $this->assertSame(12.0, $movement->quantity);
         $this->assertSame(1500000, $movement->unit_cost);
         $this->assertSame('Stok Awal', $movement->notes);
         $this->assertSame($this->owner->id, $movement->user_id);

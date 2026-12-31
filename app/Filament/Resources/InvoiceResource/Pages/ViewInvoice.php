@@ -105,6 +105,27 @@ class ViewInvoice extends ViewRecord
                         Notification::make()->title($e->getMessage())->danger()->send();
                     }
                 }),
+            Actions\Action::make('copy_draft')
+                ->label('Salin sebagai Draft')
+                ->icon('heroicon-o-document-duplicate')
+                ->color('gray')
+                ->visible(fn (): bool => $this->record->status === 'void')
+                ->action(function () {
+                    try {
+                        $draft = app(DocumentTransitionService::class)->copyInvoiceAsDraft($this->record);
+                        $notification = Notification::make()->title('Draft Faktur disalin')->success();
+                        if ($draft->delivery_note_id) {
+                            $notification->body("Terhubung ke Surat Jalan {$draft->delivery_note_no} (item/qty terkunci, stok tidak dipotong ulang).");
+                        } elseif ($this->record->delivery_note_id) {
+                            $notification->body('Relasi Surat Jalan lama dilepas karena sudah tidak aktif/terpakai — faktur ini berdiri sendiri.');
+                        }
+                        $notification->send();
+
+                        return redirect(InvoiceResource::getUrl('edit', ['record' => $draft]));
+                    } catch (\Throwable $e) {
+                        Notification::make()->title($e->getMessage())->danger()->send();
+                    }
+                }),
             Actions\DeleteAction::make(),
         ];
     }

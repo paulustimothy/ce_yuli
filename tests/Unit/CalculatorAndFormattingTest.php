@@ -32,8 +32,9 @@ class CalculatorAndFormattingTest extends TestCase
         $this->assertSame('14 Desember 2026', FormatHelper::dateIndonesian('2026-12-14'));
         $this->assertSame('1 Januari 2027', FormatHelper::dateIndonesian(Carbon::parse('2027-01-01')));
         $this->assertSame('10', FormatHelper::qty(10));
-        $this->assertSame('2,5', FormatHelper::qty('2.500'));
-        $this->assertSame('0,125', FormatHelper::qty(0.125));
+        $this->assertSame('3', FormatHelper::qty('2.500'));
+        $this->assertSame('0', FormatHelper::qty(0.125));
+        $this->assertSame('1.250', FormatHelper::qty(1250));
     }
 
     public function test_calculator_caps_discounts_and_rounds_fractional_lines_half_up(): void

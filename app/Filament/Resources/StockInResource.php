@@ -89,9 +89,14 @@ class StockInResource extends Resource
                             TextInput::make('quantity')
                                 ->label('Jumlah')
                                 ->numeric()
-                                ->step('0.001')
-                                ->minValue(0.001)
-                                ->required(),
+                                ->step(1)
+                                ->inputMode('numeric')
+                                ->rule('integer')
+                                ->minValue(1)
+                                ->required()
+                                ->validationMessages([
+                                    'integer' => 'Jumlah harus berupa bilangan bulat.',
+                                ]),
                             TextInput::make('cost_price')
                                 ->label('Harga Modal Satuan (Rp)')
                                 ->integer()
@@ -160,6 +165,21 @@ class StockInResource extends Resource
                             try {
                                 app(DocumentTransitionService::class)->voidStockIn($record, $data['reason']);
                                 Notification::make()->title('Stok Masuk berhasil dibatalkan')->success()->send();
+                            } catch (\Throwable $e) {
+                                Notification::make()->title($e->getMessage())->danger()->send();
+                            }
+                        }),
+                    Action::make('copy_draft')
+                        ->label('Salin sebagai Draft')
+                        ->icon('heroicon-o-document-duplicate')
+                        ->color('gray')
+                        ->visible(fn (StockIn $record): bool => $record->status === 'void')
+                        ->action(function (StockIn $record) {
+                            try {
+                                $draft = app(DocumentTransitionService::class)->copyStockInAsDraft($record);
+                                Notification::make()->title('Draft Stok Masuk disalin')->success()->send();
+
+                                return redirect(static::getUrl('edit', ['record' => $draft]));
                             } catch (\Throwable $e) {
                                 Notification::make()->title($e->getMessage())->danger()->send();
                             }

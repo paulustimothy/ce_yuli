@@ -85,10 +85,15 @@ class DeliveryNoteResource extends Resource
                             TextInput::make('quantity')
                                 ->label('Jumlah')
                                 ->numeric()
-                                ->step('0.001')
-                                ->minValue(0.001)
+                                ->step(1)
+                                ->inputMode('numeric')
+                                ->rule('integer')
+                                ->minValue(1)
                                 ->default(1)
-                                ->required(),
+                                ->required()
+                                ->validationMessages([
+                                    'integer' => 'Jumlah harus berupa bilangan bulat.',
+                                ]),
                             Hidden::make('item_code'),
                             Hidden::make('item_name'),
                             Hidden::make('item_alt_code'),
@@ -169,6 +174,21 @@ class DeliveryNoteResource extends Resource
                             try {
                                 app(DocumentTransitionService::class)->voidDeliveryNote($record, $data['reason']);
                                 Notification::make()->title('Surat Jalan dibatalkan & stok dikembalikan')->success()->send();
+                            } catch (\Throwable $e) {
+                                Notification::make()->title($e->getMessage())->danger()->send();
+                            }
+                        }),
+                    Action::make('copy_draft')
+                        ->label('Salin sebagai Draft')
+                        ->icon('heroicon-o-document-duplicate')
+                        ->color('gray')
+                        ->visible(fn (DeliveryNote $record): bool => $record->status === 'void')
+                        ->action(function (DeliveryNote $record) {
+                            try {
+                                $draft = app(DocumentTransitionService::class)->copyDeliveryNoteAsDraft($record);
+                                Notification::make()->title('Draft Surat Jalan disalin')->success()->send();
+
+                                return redirect(static::getUrl('edit', ['record' => $draft]));
                             } catch (\Throwable $e) {
                                 Notification::make()->title($e->getMessage())->danger()->send();
                             }

@@ -650,6 +650,251 @@ class DocumentTransitionService
         });
     }
 
+    public function copyQuotationAsDraft(Quotation $quotation): Quotation
+    {
+        return DB::transaction(function () use ($quotation): Quotation {
+            $doc = Quotation::with('items')->whereKey($quotation->id)->lockForUpdate()->firstOrFail();
+            if ($doc->status !== 'void') {
+                throw new DomainException('Hanya Penawaran berstatus Dibatalkan yang dapat disalin sebagai Draft.');
+            }
+
+            $validDays = ($doc->date && $doc->valid_until)
+                ? max(0, (int) $doc->date->diffInDays($doc->valid_until, false))
+                : 14;
+
+            $totals = $this->calculator->calculateTotals(
+                $doc->items->map(fn ($i) => ['quantity' => $i->quantity, 'unit_price' => $i->unit_price])->all(),
+                $doc->discount_type,
+                $doc->discount_value,
+                $doc->ppn_active,
+                (float) $doc->ppn_rate,
+            );
+
+            $draft = Quotation::create([
+                'doc_year' => (int) today()->format('Y'),
+                'date' => today(),
+                'valid_until' => today()->addDays($validDays),
+                'customer_id' => $doc->customer_id,
+                'customer_name' => $doc->customer_name,
+                'customer_address' => $doc->customer_address,
+                'subject' => $doc->subject,
+                'payment_type' => $doc->payment_type,
+                'sub_total' => $totals['sub_total'],
+                'discount_type' => $doc->discount_type,
+                'discount_value' => $doc->discount_value,
+                'discount_amount' => $totals['discount_amount'],
+                'dpp' => $totals['dpp'],
+                'ppn_active' => $doc->ppn_active,
+                'ppn_rate' => $doc->ppn_rate,
+                'ppn_amount' => $totals['ppn_amount'],
+                'total' => $totals['total'],
+                'terms' => $doc->terms,
+                'signer_name' => $doc->signer_name,
+                'status' => 'draft',
+                'created_by' => auth()->id(),
+            ]);
+
+            foreach ($doc->items->values() as $idx => $line) {
+                $draft->items()->create([
+                    'item_id' => $line->item_id,
+                    'item_code' => $line->item_code,
+                    'item_name' => $line->item_name,
+                    'item_alt_code' => $line->item_alt_code,
+                    'unit' => $line->unit,
+                    'quantity' => $line->quantity,
+                    'unit_price' => $line->unit_price,
+                    'sub_total' => $totals['line_subtotals'][$idx],
+                ]);
+            }
+
+            ActivityLog::record('salin_draft', "Menyalin Penawaran {$doc->number} sebagai Draft #{$draft->id}", $draft, [
+                'source_id' => $doc->id,
+                'source_number' => $doc->number,
+            ]);
+
+            return $draft->load('items');
+        });
+    }
+
+    public function copyDeliveryNoteAsDraft(DeliveryNote $deliveryNote): DeliveryNote
+    {
+        return DB::transaction(function () use ($deliveryNote): DeliveryNote {
+            $doc = DeliveryNote::with('items')->whereKey($deliveryNote->id)->lockForUpdate()->firstOrFail();
+            if ($doc->status !== 'void') {
+                throw new DomainException('Hanya Surat Jalan berstatus Dibatalkan yang dapat disalin sebagai Draft.');
+            }
+
+            $quotationId = $this->reusableQuotationId($doc->quotation_id);
+
+            $draft = DeliveryNote::create([
+                'doc_year' => (int) today()->format('Y'),
+                'date' => today(),
+                'customer_id' => $doc->customer_id,
+                'customer_name' => $doc->customer_name,
+                'shipping_address' => $doc->shipping_address,
+                'quotation_id' => $quotationId,
+                'reference_no' => $doc->reference_no,
+                'driver_name' => $doc->driver_name,
+                'vehicle_number' => $doc->vehicle_number,
+                'signer_name' => $doc->signer_name,
+                'notes' => $doc->notes,
+                'status' => 'draft',
+                'created_by' => auth()->id(),
+            ]);
+
+            foreach ($doc->items as $line) {
+                $draft->items()->create([
+                    'item_id' => $line->item_id,
+                    'item_code' => $line->item_code,
+                    'item_name' => $line->item_name,
+                    'item_alt_code' => $line->item_alt_code,
+                    'unit' => $line->unit,
+                    'quantity' => $line->quantity,
+                ]);
+            }
+
+            ActivityLog::record('salin_draft', "Menyalin Surat Jalan {$doc->number} sebagai Draft #{$draft->id}", $draft, [
+                'source_id' => $doc->id,
+                'source_number' => $doc->number,
+            ]);
+
+            return $draft->load('items');
+        });
+    }
+
+    public function copyInvoiceAsDraft(Invoice $invoice): Invoice
+    {
+        return DB::transaction(function () use ($invoice): Invoice {
+            $doc = Invoice::with('items')->whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+            if ($doc->status !== 'void') {
+                throw new DomainException('Hanya Faktur berstatus Dibatalkan yang dapat disalin sebagai Draft.');
+            }
+
+            $deliveryNote = null;
+            if ($doc->delivery_note_id) {
+                $candidateDn = DeliveryNote::whereKey($doc->delivery_note_id)->lockForUpdate()->first();
+                if ($candidateDn && $candidateDn->status === 'terbit' && $candidateDn->activeInvoice() === null) {
+                    $deliveryNote = $candidateDn;
+                }
+            }
+
+            $quotationId = $deliveryNote
+                ? $doc->quotation_id
+                : $this->reusableQuotationId($doc->quotation_id);
+
+            $totals = $this->calculator->calculateTotals(
+                $doc->items->map(fn ($i) => ['quantity' => $i->quantity, 'unit_price' => $i->unit_price])->all(),
+                $doc->discount_type,
+                $doc->discount_value,
+                $doc->ppn_active,
+                (float) $doc->ppn_rate,
+            );
+
+            $draft = Invoice::create([
+                'doc_year' => (int) today()->format('Y'),
+                'date' => today(),
+                'customer_id' => $doc->customer_id,
+                'customer_name' => $doc->customer_name,
+                'customer_address' => $doc->customer_address,
+                'delivery_note_id' => $deliveryNote?->id,
+                'quotation_id' => $quotationId,
+                'delivery_note_no' => $deliveryNote?->number,
+                'po_no' => $doc->po_no,
+                'payment_type' => $doc->payment_type,
+                'due_date' => $doc->payment_type === 'credit'
+                    ? today()->addDays(Setting::current()->default_credit_days)
+                    : null,
+                'sub_total' => $totals['sub_total'],
+                'discount_type' => $doc->discount_type,
+                'discount_value' => $doc->discount_value,
+                'discount_amount' => $totals['discount_amount'],
+                'dpp' => $totals['dpp'],
+                'ppn_active' => $doc->ppn_active,
+                'ppn_rate' => $doc->ppn_rate,
+                'ppn_amount' => $totals['ppn_amount'],
+                'total' => $totals['total'],
+                'paid_amount' => 0,
+                'payment_status' => 'belum_lunas',
+                'show_stamp_duty' => false,
+                'stamp_duty_override' => $doc->stamp_duty_override,
+                'signer_name' => $doc->signer_name,
+                'status' => 'draft',
+                'created_by' => auth()->id(),
+            ]);
+
+            foreach ($doc->items->values() as $idx => $line) {
+                $draft->items()->create([
+                    'item_id' => $line->item_id,
+                    'item_code' => $line->item_code,
+                    'item_name' => $line->item_name,
+                    'item_alt_code' => $line->item_alt_code,
+                    'unit' => $line->unit,
+                    'quantity' => $line->quantity,
+                    'unit_price' => $line->unit_price,
+                    'cost_price_snapshot' => 0,
+                    'sub_total' => $totals['line_subtotals'][$idx],
+                ]);
+            }
+
+            ActivityLog::record('salin_draft', "Menyalin Faktur {$doc->number} sebagai Draft #{$draft->id}", $draft, [
+                'source_id' => $doc->id,
+                'source_number' => $doc->number,
+                'kept_delivery_note_id' => $deliveryNote?->id,
+            ]);
+
+            return $draft->load('items');
+        });
+    }
+
+    public function copyStockInAsDraft(StockIn $stockIn): StockIn
+    {
+        return DB::transaction(function () use ($stockIn): StockIn {
+            $doc = StockIn::with('items')->whereKey($stockIn->id)->lockForUpdate()->firstOrFail();
+            if ($doc->status !== 'void') {
+                throw new DomainException('Hanya Stok Masuk berstatus Dibatalkan yang dapat disalin sebagai Draft.');
+            }
+
+            $draft = StockIn::create([
+                'doc_year' => (int) today()->format('Y'),
+                'date' => today(),
+                'supplier_id' => $doc->supplier_id,
+                'supplier_invoice_no' => $doc->supplier_invoice_no,
+                'notes' => $doc->notes,
+                'status' => 'draft',
+                'created_by' => auth()->id(),
+            ]);
+
+            foreach ($doc->items as $line) {
+                $draft->items()->create([
+                    'item_id' => $line->item_id,
+                    'quantity' => $line->quantity,
+                    'cost_price' => $line->cost_price,
+                    'previous_cost_price' => null,
+                ]);
+            }
+
+            ActivityLog::record('salin_draft', "Menyalin Stok Masuk {$doc->number} sebagai Draft #{$draft->id}", $draft, [
+                'source_id' => $doc->id,
+                'source_number' => $doc->number,
+            ]);
+
+            return $draft->load('items');
+        });
+    }
+
+    private function reusableQuotationId(?int $quotationId): ?int
+    {
+        if (! $quotationId) {
+            return null;
+        }
+
+        $quotation = Quotation::whereKey($quotationId)->lockForUpdate()->first();
+
+        return ($quotation && in_array($quotation->effective_status, ['terbit', 'disetujui'], true) && ! $quotation->hasActiveConversion())
+            ? $quotation->id
+            : null;
+    }
+
     private function ensureQuotationConvertible(Quotation $doc, string $targetLabel): void
     {
         if (! in_array($doc->status, ['terbit', 'disetujui'], true)) {
