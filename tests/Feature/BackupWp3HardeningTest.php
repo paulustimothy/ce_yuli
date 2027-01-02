@@ -360,6 +360,70 @@ PHP;
         }
     }
 
+    public function test_restore_clears_sessions_table_after_success(): void
+    {
+        $sqliteFile = tempnam(sys_get_temp_dir(), 'ceyuli_restore_sess_');
+        $originalDefault = config('database.default');
+        config([
+            'database.default' => 'sqlite_restore_sessions',
+            'database.connections.sqlite_restore_sessions' => [
+                'driver' => 'sqlite',
+                'database' => $sqliteFile,
+                'prefix' => '',
+                'foreign_key_constraints' => true,
+            ],
+        ]);
+        DB::purge('sqlite_restore_sessions');
+
+        try {
+            auth()->logout();
+            $this->artisan('migrate', ['--database' => 'sqlite_restore_sessions', '--force' => true])->assertSuccessful();
+            DB::connection('sqlite_restore_sessions')->table('sessions')->insert([
+                'id' => 'stale-session-id',
+                'user_id' => null,
+                'ip_address' => '127.0.0.1',
+                'user_agent' => 'phpunit',
+                'payload' => base64_encode('{}'),
+                'last_activity' => now()->timestamp,
+            ]);
+
+            $service = app(BackupService::class);
+            $backup = $service->run(false, rotate: false, formats: ['sql']);
+            $this->assertSame(1, DB::connection('sqlite_restore_sessions')->table('sessions')->count());
+
+            $service->restoreSql((string) $backup['sql']);
+
+            $this->assertSame(0, DB::connection('sqlite_restore_sessions')->table('sessions')->count());
+        } finally {
+            config(['database.default' => $originalDefault]);
+            DB::purge('sqlite_restore_sessions');
+            @unlink($sqliteFile);
+        }
+    }
+
+    public function test_restore_uses_sandbox_for_mariadb_and_binary_mode_for_mysql(): void
+    {
+        $fakeClient = tempnam(sys_get_temp_dir(), 'ceyuli_mysql_');
+        $service = app(BackupService::class);
+        $method = new \ReflectionMethod($service, 'mysqlRestoreSafetyFlag');
+        $cases = [
+            'mysql  Ver 15.1 Distrib 10.11.8-MariaDB, for Linux (x86_64)' => '--sandbox',
+            'mysql  Ver 8.0.46-0ubuntu0.24.04.6 for Linux on x86_64' => '--binary-mode',
+            '' => '--binary-mode',
+        ];
+
+        try {
+            foreach ($cases as $versionOutput => $expectedFlag) {
+                File::put($fakeClient, "#!/usr/bin/env php\n<?php echo ".var_export($versionOutput, true).";\n");
+                @chmod($fakeClient, 0755);
+
+                $this->assertSame($expectedFlag, $method->invoke($service, $fakeClient));
+            }
+        } finally {
+            @unlink($fakeClient);
+        }
+    }
+
     #[Group('mysql')]
     public function test_mysql_compressed_backup_and_restore_round_trip_matches_all_tables_stock_and_receivables(): void
     {

@@ -398,6 +398,7 @@ class BackupService
             $args = [
                 $mysql,
                 "--defaults-extra-file={$defaultsFile}",
+                $this->mysqlRestoreSafetyFlag($mysql),
                 '--default-character-set=utf8mb4',
                 (string) $dbConfig['database'],
             ];
@@ -499,6 +500,10 @@ class BackupService
 
         Setting::clearCache();
         DashboardCache::forget();
+
+        if (Schema::connection($connection)->hasTable('sessions')) {
+            DB::connection($connection)->table('sessions')->delete();
+        }
 
         try {
             if (Schema::hasTable('activity_logs')) {
@@ -1143,6 +1148,32 @@ class BackupService
         }
 
         return self::resolveBinary('mysql', 'mysql');
+    }
+
+    private function mysqlRestoreSafetyFlag(string $binaryPath): string
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $version = '';
+        $process = @proc_open([$binaryPath, '--version'], $descriptors, $pipes);
+        if (is_resource($process)) {
+            fclose($pipes[0]);
+            $stdout = (string) stream_get_contents($pipes[1]);
+            $stderr = (string) stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($process);
+            $version = trim($stdout.' '.$stderr);
+        }
+
+        // Disable client-side shell escapes (\!) during streamed SQL restore.
+        return str_contains(strtolower($version.' '.basename($binaryPath)), 'mariadb')
+            ? '--sandbox'
+            : '--binary-mode';
     }
 
     /**

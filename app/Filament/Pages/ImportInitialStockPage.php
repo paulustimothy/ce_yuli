@@ -85,9 +85,10 @@ class ImportInitialStockPage extends Page implements HasTable
                     ->schema([
                         FileUpload::make('file_path')
                             ->label('File CSV / Excel (.csv, .xlsx, .xls)')
-                            ->helperText("CSV tanpa batas praktis (streaming). Excel maksimal {$maxXlsxRows} baris; lebih dari itu simpan sebagai CSV.")
+                            ->helperText("Maks 10 MB. CSV tanpa batas praktis (streaming). Excel maksimal {$maxXlsxRows} baris; lebih dari itu simpan sebagai CSV.")
                             ->disk('local')
                             ->directory('imports')
+                            ->maxSize(10240)
                             ->acceptedFileTypes([
                                 'text/csv',
                                 'text/plain',

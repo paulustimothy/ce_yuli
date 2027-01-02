@@ -8,8 +8,10 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Services\InitialStockImportService;
 use DomainException;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -148,6 +150,63 @@ class InitialStockImportHardeningTest extends TestCase
             app(InitialStockImportService::class)->stagePreview($path);
         } finally {
             @unlink($path);
+        }
+    }
+
+    public function test_import_rejects_file_larger_than_10mb(): void
+    {
+        Storage::fake('local');
+        $upload = UploadedFile::fake()->create('besar.csv', 10241, 'text/csv');
+
+        Livewire::test(ImportInitialStockPage::class)
+            ->set('data.file_path', [$upload])
+            ->call('preview')
+            ->assertHasErrors(['data.file_path']);
+    }
+
+    public function test_daily_cleanup_schedule_deletes_only_import_files_older_than_24_hours(): void
+    {
+        Storage::fake('local');
+        $stagingDir = sys_get_temp_dir().'/ce-yuli-staging-cleanup-'.uniqid();
+        $importsDir = Storage::disk('local')->path('imports');
+        File::ensureDirectoryExists($stagingDir);
+        File::ensureDirectoryExists($importsDir);
+        config(['import.staging_dir' => $stagingDir]);
+
+        $oldTime = now()->subHours(25)->getTimestamp();
+        $freshTime = now()->subHour()->getTimestamp();
+
+        $oldStaging = $stagingDir.'/old.jsonl';
+        $freshStaging = $stagingDir.'/fresh.jsonl';
+        $oldImport = $importsDir.'/old.csv';
+        $freshImport = $importsDir.'/fresh.csv';
+        $gitignore = $importsDir.'/.gitignore';
+
+        foreach ([$oldStaging, $freshStaging, $oldImport, $freshImport, $gitignore] as $file) {
+            File::put($file, 'data');
+        }
+        touch($oldStaging, $oldTime);
+        touch($oldImport, $oldTime);
+        touch($gitignore, $oldTime);
+        touch($freshStaging, $freshTime);
+        touch($freshImport, $freshTime);
+
+        try {
+            $event = collect(app(Schedule::class)->events())
+                ->first(fn ($item): bool => $item->description === 'cleanup-import-files');
+
+            $this->assertNotNull($event);
+            $this->assertSame('0 0 * * *', $event->expression);
+
+            $event->run($this->app);
+
+            $this->assertFileDoesNotExist($oldStaging);
+            $this->assertFileDoesNotExist($oldImport);
+            $this->assertFileExists($freshStaging);
+            $this->assertFileExists($freshImport);
+            $this->assertFileExists($gitignore);
+        } finally {
+            File::deleteDirectory($stagingDir);
         }
     }
 }

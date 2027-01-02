@@ -45,7 +45,11 @@ if [[ ! "$confirm_migrate" =~ ^[Yy]$ ]]; then
 fi
 
 echo "[deploy] Menjalankan migration..."
-"$PHP_BIN" artisan migrate --force
+if ! "$PHP_BIN" artisan migrate --force; then
+    MAINTENANCE_ACTIVE=0
+    echo "[deploy] GAGAL: migrate gagal. Aplikasi tetap dalam maintenance mode; periksa error/backup sebelum menjalankan php artisan up." >&2
+    exit 1
+fi
 
 echo "[deploy] Membangun ulang cache konfigurasi, route, view..."
 "$PHP_BIN" artisan optimize
