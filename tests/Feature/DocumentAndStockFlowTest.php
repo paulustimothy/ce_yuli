@@ -183,7 +183,7 @@ class DocumentAndStockFlowTest extends TestCase
 
         $quotation = Quotation::create([
             'date' => '2026-12-10',
-            'valid_until' => '2026-12-30',
+            'valid_until' => today()->addDays(14)->toDateString(),
             'customer_id' => $this->customer->id,
             'customer_name' => $this->customer->name,
             'discount_type' => 'percent',
