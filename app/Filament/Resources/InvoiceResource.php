@@ -22,6 +22,7 @@ use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
+use Filament\Forms\Components\Repeater\TableColumn;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -30,7 +31,6 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Callout;
-use Filament\Schemas\Components\Group;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
@@ -90,118 +90,66 @@ class InvoiceResource extends Resource
         $setting = Setting::current();
 
         return $form->schema([
-            Group::make([
-                Section::make('Informasi Faktur')
-                    ->columns(2)
-                    ->schema([
-                        TextInput::make('number')->label('Faktur No.')->disabled()->placeholder('Otomatis saat Terbit'),
-                        DatePicker::make('date')->label('Tanggal')->default(today())->required(),
-                        CustomerResource::selectField('customer_address'),
-                        TextInput::make('delivery_note_no')
-                            ->label('Surat Jalan No.')
-                            ->disabled(fn (Get $get): bool => (bool) $get('delivery_note_id'))
-                            ->dehydrated()
-                            ->maxLength(100),
-                        TextInput::make('customer_name')->label('Nama Pelanggan (Cetakan)')->required()->maxLength(255),
-                        TextInput::make('po_no')->label('PO No.')->maxLength(100),
-                        Textarea::make('customer_address')->label('Alamat Pelanggan (Cetakan)')->rows(2),
-                        Select::make('payment_type')
-                            ->label('Pembayaran')
-                            ->options(['cash' => 'Cash', 'credit' => 'Kredit'])
-                            ->default('cash')
-                            ->required()
-                            ->live()
-                            ->afterStateUpdated(function ($state, Set $set) use ($setting): void {
-                                if ($state === 'credit') {
-                                    $set('due_date', today()->addDays($setting->default_credit_days)->toDateString());
-                                } else {
-                                    $set('due_date', null);
-                                }
-                            }),
-                        DatePicker::make('due_date')
-                            ->label('Jatuh Tempo')
-                            ->afterOrEqual('date')
-                            ->validationMessages([
-                                'after_or_equal' => 'Tanggal jatuh tempo tidak boleh lebih awal dari tanggal faktur.',
-                            ])
-                            ->visible(fn (Get $get) => $get('payment_type') === 'credit')
-                            ->required(fn (Get $get) => $get('payment_type') === 'credit'),
-                        Hidden::make('delivery_note_id')->dehydrated(false),
-                    ]),
-                Section::make('Perhitungan, Pajak & Meterai')
-                    ->columns(2)
-                    ->schema([
-                        Select::make('discount_type')
-                            ->label('Jenis Diskon')
-                            ->options(['nominal' => 'Nominal (Rp)', 'percent' => 'Persen (%)'])
-                            ->default('nominal')
-                            ->live(),
-                        TextInput::make('discount_value')
-                            ->label('Nilai Diskon')
-                            ->integer()
-                            ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
-                            ->stripCharacters('.')
-                            ->default(0)
-                            ->minValue(0)
-                            ->rules([
-                                fn (Get $get): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get): void {
-                                    if (($get('discount_type') ?? 'nominal') === 'percent' && (float) $value > 100) {
-                                        $fail('Diskon persen tidak boleh lebih dari 100%.');
-                                    }
-                                },
-                            ])
-                            ->dehydrateStateUsing(fn ($state): int => (int) ($state ?? 0))
-                            ->live(onBlur: true),
-                        Toggle::make('ppn_active')->label('PPN Aktif')->default($setting->default_ppn_active)->live(),
-                        TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->default($setting->ppn_rate)->required()->live(onBlur: true),
-                        Select::make('stamp_duty_override')
-                            ->label('Area Meterai')
-                            ->columnSpanFull()
-                            ->options([
-                                'auto' => 'Otomatis (Total > batas meterai)',
-                                '1' => 'Selalu Tampilkan',
-                                '0' => 'Sembunyikan',
-                            ])
-                            ->formatStateUsing(fn ($state): string => ($state === null || $state === 'auto') ? 'auto' : (filter_var($state, FILTER_VALIDATE_BOOLEAN) ? '1' : '0'))
-                            ->dehydrateStateUsing(fn ($state) => match ($state) {
-                                '1' => true,
-                                '0' => false,
-                                default => null,
-                            })
-                            ->default('auto'),
-                        TextInput::make('signer_name')->label('Penandatangan')->default($setting->signer_name)->columnSpanFull(),
-                        TextEntry::make('invoice_summary')
-                            ->label('Ringkasan Tagihan')
-                            ->columnSpanFull()
-                            ->weight(FontWeight::SemiBold)
-                            ->state(function (Get $get): string {
-                                $totals = self::calculateFormTotals($get);
-
-                                return 'Sub Total: '.FormatHelper::rupiah($totals['sub_total'])
-                                    .' | Diskon: '.FormatHelper::rupiah($totals['discount_amount'])
-                                    .' | DPP: '.FormatHelper::rupiah($totals['dpp'])
-                                    .' | PPN: '.FormatHelper::rupiah($totals['ppn_amount'])
-                                    .' | Total: '.FormatHelper::rupiah($totals['total']);
-                            })
-                            ->helperText(fn (Get $get): string => 'Terbilang: '.Terbilang::convert(self::calculateFormTotals($get)['total'])),
-                    ]),
-            ]),
+            Section::make('Informasi Faktur')
+                ->columnSpanFull()
+                ->columns(2)
+                ->schema([
+                    TextInput::make('number')->label('Faktur No.')->disabled()->placeholder('Otomatis saat Terbit'),
+                    DatePicker::make('date')->label('Tanggal')->default(today())->required(),
+                    CustomerResource::selectField('customer_address'),
+                    TextInput::make('delivery_note_no')
+                        ->label('Surat Jalan No.')
+                        ->disabled(fn (Get $get): bool => (bool) $get('delivery_note_id'))
+                        ->dehydrated()
+                        ->maxLength(100),
+                    TextInput::make('customer_name')->label('Nama Pelanggan (Cetakan)')->required()->maxLength(255),
+                    TextInput::make('po_no')->label('PO No.')->maxLength(100),
+                    Textarea::make('customer_address')->label('Alamat Pelanggan (Cetakan)')->rows(2),
+                    Select::make('payment_type')
+                        ->label('Pembayaran')
+                        ->options(['cash' => 'Cash', 'credit' => 'Kredit'])
+                        ->default('cash')
+                        ->required()
+                        ->live()
+                        ->afterStateUpdated(function ($state, Set $set) use ($setting): void {
+                            if ($state === 'credit') {
+                                $set('due_date', today()->addDays($setting->default_credit_days)->toDateString());
+                            } else {
+                                $set('due_date', null);
+                            }
+                        }),
+                    DatePicker::make('due_date')
+                        ->label('Jatuh Tempo')
+                        ->afterOrEqual('date')
+                        ->validationMessages([
+                            'after_or_equal' => 'Tanggal jatuh tempo tidak boleh lebih awal dari tanggal faktur.',
+                        ])
+                        ->visible(fn (Get $get) => $get('payment_type') === 'credit')
+                        ->required(fn (Get $get) => $get('payment_type') === 'credit'),
+                    Hidden::make('delivery_note_id')->dehydrated(false),
+                ]),
             Section::make('Daftar Barang')
+                ->columnSpanFull()
                 ->schema([
                     Repeater::make('items')
                         ->relationship()
                         ->label('')
-                        ->columns(4)
+                        ->table([
+                            TableColumn::make('Barang')->markAsRequired(),
+                            TableColumn::make('Jumlah')->markAsRequired()->width('110px')->alignEnd(),
+                            TableColumn::make('Harga Satuan (Rp)')->markAsRequired()->width('180px')->alignEnd(),
+                            TableColumn::make('Subtotal')->width('160px')->alignEnd(),
+                        ])
+                        ->addActionLabel('Tambah Barang')
                         ->minItems(1)
                         ->addable(fn (?Invoice $record) => ! $record?->delivery_note_id)
                         ->deletable(fn (?Invoice $record) => ! $record?->delivery_note_id)
                         ->live()
                         ->schema([
-                            Item::selectField(true)
+                            Item::selectField(true, true)
                                 ->disabled(fn (Get $get): bool => (bool) $get('../../delivery_note_id'))
                                 ->dehydrated()
                                 ->reactive()
-                                ->columnSpan(2)
                                 ->afterStateUpdated(function ($state, Set $set, Get $get): void {
                                     if ($state && ($item = Item::find($state))) {
                                         $set('item_code', $item->code);
@@ -245,6 +193,16 @@ class InvoiceResource extends Resource
                                     'sub_total',
                                     app(InvoiceCalculatorService::class)->calculateLine((float) $get('quantity'), (int) $state),
                                 )),
+                            TextEntry::make('line_subtotal')
+                                ->hiddenLabel()
+                                ->alignEnd()
+                                ->weight(FontWeight::Medium)
+                                ->state(fn (Get $get): string => FormatHelper::rupiah(
+                                    app(InvoiceCalculatorService::class)->calculateLine(
+                                        (float) ($get('quantity') ?? 0),
+                                        self::parseRupiah($get('unit_price') ?? 0),
+                                    ),
+                                )),
                             Hidden::make('item_code'),
                             Hidden::make('item_name'),
                             Hidden::make('item_alt_code'),
@@ -255,6 +213,64 @@ class InvoiceResource extends Resource
                         ->warning()
                         ->visible(fn (Get $get): bool => app(InvoiceCalculatorService::class)->belowCostWarnings(self::formItems($get)) !== [])
                         ->description(fn (Get $get): string => implode('; ', app(InvoiceCalculatorService::class)->belowCostWarnings(self::formItems($get)))),
+                ]),
+            Section::make('Perhitungan, Pajak & Meterai')
+                ->columnSpanFull()
+                ->columns(2)
+                ->schema([
+                    Select::make('discount_type')
+                        ->label('Jenis Diskon')
+                        ->options(['nominal' => 'Nominal (Rp)', 'percent' => 'Persen (%)'])
+                        ->default('nominal')
+                        ->live(),
+                    TextInput::make('discount_value')
+                        ->label('Nilai Diskon')
+                        ->integer()
+                        ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
+                        ->stripCharacters('.')
+                        ->default(0)
+                        ->minValue(0)
+                        ->rules([
+                            fn (Get $get): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($get): void {
+                                if (($get('discount_type') ?? 'nominal') === 'percent' && (float) $value > 100) {
+                                    $fail('Diskon persen tidak boleh lebih dari 100%.');
+                                }
+                            },
+                        ])
+                        ->dehydrateStateUsing(fn ($state): int => (int) ($state ?? 0))
+                        ->live(onBlur: true),
+                    Toggle::make('ppn_active')->label('PPN Aktif')->default($setting->default_ppn_active)->live(),
+                    TextInput::make('ppn_rate')->label('Tarif PPN (%)')->numeric()->minValue(0)->maxValue(100)->default($setting->ppn_rate)->required()->live(onBlur: true),
+                    Select::make('stamp_duty_override')
+                        ->label('Area Meterai')
+                        ->columnSpanFull()
+                        ->options([
+                            'auto' => 'Otomatis (Total > batas meterai)',
+                            '1' => 'Selalu Tampilkan',
+                            '0' => 'Sembunyikan',
+                        ])
+                        ->formatStateUsing(fn ($state): string => ($state === null || $state === 'auto') ? 'auto' : (filter_var($state, FILTER_VALIDATE_BOOLEAN) ? '1' : '0'))
+                        ->dehydrateStateUsing(fn ($state) => match ($state) {
+                            '1' => true,
+                            '0' => false,
+                            default => null,
+                        })
+                        ->default('auto'),
+                    TextInput::make('signer_name')->label('Penandatangan')->default($setting->signer_name)->columnSpanFull(),
+                    TextEntry::make('invoice_summary')
+                        ->label('Ringkasan Tagihan')
+                        ->columnSpanFull()
+                        ->weight(FontWeight::SemiBold)
+                        ->state(function (Get $get): string {
+                            $totals = self::calculateFormTotals($get);
+
+                            return 'Sub Total: '.FormatHelper::rupiah($totals['sub_total'])
+                                .' | Diskon: '.FormatHelper::rupiah($totals['discount_amount'])
+                                .' | DPP: '.FormatHelper::rupiah($totals['dpp'])
+                                .' | PPN: '.FormatHelper::rupiah($totals['ppn_amount'])
+                                .' | Total: '.FormatHelper::rupiah($totals['total']);
+                        })
+                        ->helperText(fn (Get $get): string => 'Terbilang: '.Terbilang::convert(self::calculateFormTotals($get)['total'])),
                 ]),
         ]);
     }
@@ -277,17 +293,17 @@ class InvoiceResource extends Resource
                 Tables\Columns\TextColumn::make('total')->label('Total')->formatStateUsing(fn ($state) => FormatHelper::rupiah((int) $state))->alignEnd(),
                 Tables\Columns\TextColumn::make('remaining')
                     ->label('Sisa Tagihan')
-                    ->getStateUsing(fn (Invoice $record) => FormatHelper::rupiah($record->remainingAmount()))
+                    ->getStateUsing(fn (Invoice $record) => $record->status === 'terbit' ? FormatHelper::rupiah($record->remainingAmount()) : '-')
                     ->alignEnd(),
                 Tables\Columns\TextColumn::make('payment_status')
                     ->label('Lunas?')
-                    ->badge()
-                    ->formatStateUsing(fn (string $state) => match ($state) {
+                    ->badge(fn (Invoice $record): bool => $record->status === 'terbit')
+                    ->formatStateUsing(fn (string $state, Invoice $record): string => $record->status !== 'terbit' ? '-' : match ($state) {
                         'lunas' => 'Lunas',
                         'sebagian' => 'Sebagian',
                         default => 'Belum Lunas',
                     })
-                    ->color(fn (string $state) => match ($state) {
+                    ->color(fn (string $state, Invoice $record): string => $record->status !== 'terbit' ? 'gray' : match ($state) {
                         'lunas' => 'success',
                         'sebagian' => 'warning',
                         default => 'danger',

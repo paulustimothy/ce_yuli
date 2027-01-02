@@ -7,6 +7,7 @@ use App\Helpers\FormatHelper;
 use App\Models\Item;
 use App\Models\StockIn;
 use App\Services\DocumentTransitionService;
+use App\Services\InvoiceCalculatorService;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
@@ -15,14 +16,18 @@ use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Repeater;
+use Filament\Forms\Components\Repeater\TableColumn;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
+use Filament\Support\Enums\FontWeight;
 use Filament\Support\RawJs;
 use Filament\Tables;
 use Filament\Tables\Table;
@@ -46,6 +51,7 @@ class StockInResource extends Resource
     {
         return $form->schema([
             Section::make('Header Stok Masuk')
+                ->columnSpanFull()
                 ->columns(2)
                 ->schema([
                     TextInput::make('number')
@@ -72,12 +78,20 @@ class StockInResource extends Resource
                         ->columnSpanFull(),
                 ]),
             Section::make('Daftar Barang Masuk')
+                ->columnSpanFull()
                 ->schema([
                     Repeater::make('items')
                         ->relationship()
                         ->label('')
-                        ->columns(3)
+                        ->table([
+                            TableColumn::make('Barang')->markAsRequired(),
+                            TableColumn::make('Jumlah')->markAsRequired()->width('110px')->alignEnd(),
+                            TableColumn::make('Harga Modal Satuan (Rp)')->markAsRequired()->width('200px')->alignEnd(),
+                            TableColumn::make('Subtotal')->width('160px')->alignEnd(),
+                        ])
+                        ->addActionLabel('Tambah Barang')
                         ->minItems(1)
+                        ->live()
                         ->schema([
                             Item::selectField(false)
                                 ->reactive()
@@ -96,14 +110,26 @@ class StockInResource extends Resource
                                 ->required()
                                 ->validationMessages([
                                     'integer' => 'Jumlah harus berupa bilangan bulat.',
-                                ]),
+                                ])
+                                ->live(onBlur: true),
                             TextInput::make('cost_price')
                                 ->label('Harga Modal Satuan (Rp)')
                                 ->integer()
                                 ->mask(RawJs::make('$money($input, \',\', \'.\', 0)'))
                                 ->stripCharacters('.')
                                 ->minValue(0)
-                                ->required(),
+                                ->required()
+                                ->live(onBlur: true),
+                            TextEntry::make('line_subtotal')
+                                ->hiddenLabel()
+                                ->alignEnd()
+                                ->weight(FontWeight::Medium)
+                                ->state(fn (Get $get): string => FormatHelper::rupiah(
+                                    app(InvoiceCalculatorService::class)->calculateLine(
+                                        (float) ($get('quantity') ?? 0),
+                                        InvoiceResource::parseRupiah($get('cost_price') ?? 0),
+                                    ),
+                                )),
                         ]),
                 ]),
         ]);

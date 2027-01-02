@@ -9,12 +9,15 @@ use App\Filament\Resources\DeliveryNoteResource\Pages\ViewDeliveryNote;
 use App\Filament\Resources\InvoiceResource;
 use App\Filament\Resources\InvoiceResource\Pages\CreateInvoice;
 use App\Filament\Resources\InvoiceResource\Pages\EditInvoice;
+use App\Filament\Resources\InvoiceResource\Pages\ListInvoices;
 use App\Filament\Resources\InvoiceResource\Pages\ViewInvoice;
 use App\Filament\Resources\QuotationResource;
 use App\Filament\Resources\QuotationResource\Pages\CreateQuotation;
 use App\Filament\Resources\QuotationResource\Pages\EditQuotation;
 use App\Filament\Resources\QuotationResource\Pages\ListQuotations;
 use App\Filament\Resources\QuotationResource\Pages\ViewQuotation;
+use App\Filament\Resources\StockInResource;
+use App\Filament\Resources\StockInResource\Pages\CreateStockIn;
 use App\Models\ActivityLog;
 use App\Models\Customer;
 use App\Models\DeliveryNote;
@@ -22,6 +25,8 @@ use App\Models\Invoice;
 use App\Models\Item;
 use App\Models\Quotation;
 use App\Models\Setting;
+use App\Models\StockIn;
+use App\Models\Supplier;
 use App\Models\User;
 use App\Services\DocumentTransitionService;
 use App\Services\StockService;
@@ -443,5 +448,61 @@ class DocumentPrintFlowTest extends TestCase
             'setting' => Setting::current(),
         ])->render();
         $this->assertStringNotContainsString('DRAFT', $html);
+    }
+
+    public function test_ui1_invoice_select_price_list_badges_and_stock_in_save_and_issue(): void
+    {
+        $options = Item::searchSelectOptions('PART-001', withStock: true, withPrice: true);
+        $this->assertStringContainsString('Rp 100.000', $options[$this->item->id]);
+        $this->assertStringContainsString('Stok: 0 PCS', $options[$this->item->id]);
+
+        $draft = Invoice::create([
+            'date' => today()->toDateString(),
+            'customer_id' => $this->customer->id,
+            'customer_name' => $this->customer->name,
+            'payment_type' => 'cash',
+            'status' => 'draft',
+            'payment_status' => 'belum_lunas',
+        ]);
+        $void = Invoice::create([
+            'date' => today()->toDateString(),
+            'number' => 'VOID-001',
+            'doc_year' => (int) now()->year,
+            'customer_id' => $this->customer->id,
+            'customer_name' => $this->customer->name,
+            'payment_type' => 'cash',
+            'status' => 'void',
+            'payment_status' => 'belum_lunas',
+        ]);
+        Livewire::test(ListInvoices::class)
+            ->assertCanSeeTableRecords([$draft, $void])
+            ->assertTableColumnFormattedStateSet('payment_status', '-', $draft)
+            ->assertTableColumnFormattedStateSet('payment_status', '-', $void);
+
+        $supplier = Supplier::create(['name' => 'PT. SUPPLIER UI']);
+        $component = Livewire::test(CreateStockIn::class)
+            ->set('data.date', today()->toDateString())
+            ->set('data.supplier_id', $supplier->id)
+            ->set('data.items', [
+                'row-1' => [
+                    'item_id' => $this->item->id,
+                    'quantity' => 5,
+                    'cost_price' => '70.000',
+                ],
+            ])
+            ->assertActionExists('saveAndIssue', fn ($action): bool => $action->getLabel() === 'Simpan & Terbitkan' && $action->isConfirmationRequired())
+            ->callAction('saveAndIssue')
+            ->assertHasNoFormErrors();
+
+        $stockIn = StockIn::sole();
+        $component->assertRedirect(StockInResource::getUrl('view', ['record' => $stockIn]));
+        $this->assertSame('terbit', $stockIn->status);
+        $this->assertEquals(5.0, $this->item->fresh()->current_stock);
+        $this->assertSame(70000, $this->item->fresh()->cost_price);
+
+        // Second click on same CreateStockIn must not duplicate StockIn
+        $component->callAction('saveAndIssue');
+        $component->call('create');
+        $this->assertSame(1, StockIn::count());
     }
 }

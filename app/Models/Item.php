@@ -82,21 +82,21 @@ class Item extends Model
             || $this->invoiceItems()->exists();
     }
 
-    public static function selectField(bool $withStock = false): Select
+    public static function selectField(bool $withStock = false, bool $withPrice = false): Select
     {
         return Select::make('item_id')
             ->label('Item')
             ->searchable()
             ->searchDebounce(300)
-            ->getSearchResultsUsing(fn (string $search): array => self::searchSelectOptions($search, $withStock))
-            ->getOptionLabelUsing(fn ($value): ?string => self::selectOptionLabel($value, $withStock))
+            ->getSearchResultsUsing(fn (string $search): array => self::searchSelectOptions($search, $withStock, withPrice: $withPrice))
+            ->getOptionLabelUsing(fn ($value): ?string => self::selectOptionLabel($value, $withStock, $withPrice))
             ->required();
     }
 
     /**
      * @return array<int, string>
      */
-    public static function searchSelectOptions(string $search, bool $withStock = false, bool $onlyActive = true): array
+    public static function searchSelectOptions(string $search, bool $withStock = false, bool $onlyActive = true, bool $withPrice = false): array
     {
         $term = trim($search);
 
@@ -113,28 +113,32 @@ class Item extends Model
             })
             ->orderBy('code')
             ->limit(50)
-            ->get(['id', 'code', 'name', 'unit', 'current_stock'])
-            ->mapWithKeys(fn (self $item): array => [$item->id => $item->formatSelectLabel($withStock)])
+            ->get(['id', 'code', 'name', 'unit', 'current_stock', 'sell_price'])
+            ->mapWithKeys(fn (self $item): array => [$item->id => $item->formatSelectLabel($withStock, $withPrice)])
             ->all();
     }
 
-    public static function selectOptionLabel(int|string|null $value, bool $withStock = false): ?string
+    public static function selectOptionLabel(int|string|null $value, bool $withStock = false, bool $withPrice = false): ?string
     {
         if (! $value) {
             return null;
         }
 
-        $item = static::query()->find($value, ['id', 'code', 'name', 'unit', 'current_stock']);
+        $item = static::query()->find($value, ['id', 'code', 'name', 'unit', 'current_stock', 'sell_price']);
 
-        return $item?->formatSelectLabel($withStock);
+        return $item?->formatSelectLabel($withStock, $withPrice);
     }
 
-    public function formatSelectLabel(bool $withStock = false): string
+    public function formatSelectLabel(bool $withStock = false, bool $withPrice = false): string
     {
-        if ($withStock) {
-            return "{$this->code} — {$this->name} (Stok: ".FormatHelper::qty($this->current_stock)." {$this->unit})";
+        $parts = [$withStock
+            ? 'Stok: '.FormatHelper::qty($this->current_stock).' '.$this->unit
+            : $this->unit];
+
+        if ($withPrice) {
+            $parts[] = FormatHelper::rupiah((int) $this->sell_price);
         }
 
-        return "{$this->code} — {$this->name} ({$this->unit})";
+        return "{$this->code} — {$this->name} (".implode(' · ', $parts).')';
     }
 }

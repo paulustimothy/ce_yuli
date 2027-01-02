@@ -51,7 +51,7 @@ class AdminPanelProvider extends PanelProvider
             ])
             ->renderHook(
                 PanelsRenderHook::HEAD_END,
-                fn (): HtmlString => new HtmlString('<style>.dark .fi-ta-cell .fi-ta-placeholder{color:var(--gray-400)}</style>'),
+                fn (): HtmlString => new HtmlString('<style>.fi-ta-cell .fi-ta-placeholder,.fi-select-input-placeholder,input::placeholder,textarea::placeholder{color:var(--gray-600)}.dark .fi-ta-cell .fi-ta-placeholder,.dark .fi-select-input-placeholder,.dark input::placeholder,.dark textarea::placeholder{color:var(--gray-400)}</style>'),
             )
             ->sidebarCollapsibleOnDesktop()
             ->maxContentWidth(Width::ScreenTwoExtraLarge)

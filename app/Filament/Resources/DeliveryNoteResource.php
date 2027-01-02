@@ -17,6 +17,7 @@ use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
+use Filament\Forms\Components\Repeater\TableColumn;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
@@ -50,6 +51,7 @@ class DeliveryNoteResource extends Resource
 
         return $form->schema([
             Section::make('Informasi Surat Jalan')
+                ->columnSpanFull()
                 ->columns(2)
                 ->schema([
                     TextInput::make('number')->label('No. Surat Jalan')->disabled()->placeholder('Otomatis saat Terbit'),
@@ -64,16 +66,20 @@ class DeliveryNoteResource extends Resource
                     Textarea::make('notes')->label('Catatan')->rows(2),
                 ]),
             Section::make('Daftar Barang')
+                ->columnSpanFull()
                 ->schema([
                     Repeater::make('items')
                         ->relationship()
                         ->label('')
-                        ->columns(3)
+                        ->table([
+                            TableColumn::make('Barang')->markAsRequired(),
+                            TableColumn::make('Jumlah')->markAsRequired()->width('140px')->alignEnd(),
+                        ])
+                        ->addActionLabel('Tambah Barang')
                         ->minItems(1)
                         ->schema([
                             Item::selectField(true)
                                 ->reactive()
-                                ->columnSpan(2)
                                 ->afterStateUpdated(function ($state, Set $set): void {
                                     if ($state && ($item = Item::find($state))) {
                                         $set('item_code', $item->code);
